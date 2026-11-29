@@ -442,7 +442,7 @@ impl Finder {
             (FileType::Directory, _) => true,
 
             // Symlink - follow only if enabled and it points to a directory (result is cached)
-            (FileType::Symlink, true) => dir.check_symlink_traversibility_at(opt_fd),
+            (FileType::Symlink, true) => dir.check_symlink_traversibility_at(opt_fd.as_ref()),
 
             // Everything else, including symlinks we don't follow
             _ => false,

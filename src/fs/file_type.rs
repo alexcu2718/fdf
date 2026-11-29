@@ -4,10 +4,7 @@ use libc::{
     DT_SOCK, DT_UNKNOWN, S_IFMT, fstatat, mode_t,
 };
 use std::{
-    os::{
-        fd::{AsRawFd as _, BorrowedFd},
-        unix::fs::FileTypeExt as _,
-    },
+    os::{fd::AsRawFd, unix::fs::FileTypeExt as _},
     path::Path,
 };
 
@@ -120,7 +117,7 @@ impl FileType {
         */
     #[inline]
     #[must_use]
-    pub fn from_fd_no_follow(fd: BorrowedFd, filename: &CStr) -> Self {
+    pub fn from_fd_no_follow<T: AsRawFd>(fd: &T, filename: &CStr) -> Self {
         stat_syscall!(fstatat, fd, filename.as_ptr(), AT_SYMLINK_NOFOLLOW, DTYPE)
     }
 
@@ -146,7 +143,7 @@ impl FileType {
     */
     #[inline]
     #[must_use]
-    pub fn from_fd_follow(fd: BorrowedFd, filename: &CStr) -> Self {
+    pub fn from_fd_follow<T: AsRawFd>(fd: &T, filename: &CStr) -> Self {
         stat_syscall!(fstatat, fd, filename.as_ptr(), AT_SYMLINK_FOLLOW, DTYPE)
     }
 

@@ -92,7 +92,7 @@ use libc::{
     X_OK, access, faccessat, fstatat, lstat, stat,
 };
 #[allow(unused)]
-use std::os::fd::{AsFd as _, AsRawFd as _, BorrowedFd, FromRawFd as _, OwnedFd};
+use std::os::fd::{AsFd as _, AsRawFd, FromRawFd as _, OwnedFd};
 use std::{
     ffi::{CString, OsStr},
     os::unix::ffi::OsStrExt as _,
@@ -328,7 +328,7 @@ impl DirEntry {
     }
 
     #[inline]
-    pub(crate) fn is_executable_at(&self, opt_fd: Option<BorrowedFd>) -> bool {
+    pub(crate) fn is_executable_at<T: AsRawFd>(&self, opt_fd: Option<&T>) -> bool {
         // X_OK is the execute permission, requires access call
         // SAFETY: All pointers are valid C strings from DirEntry internals.
         self.is_regular_file()
@@ -417,7 +417,7 @@ impl DirEntry {
     /// Uses `openat(2)/openat_nocancel` to avoid a full path resolution — the kernel resolves the name
     /// relative to `parent_fd` directly.  The same flags as [`Self::open`] are used.
     #[inline]
-    pub(crate) fn open_at(parent_fd: BorrowedFd, child_name: &CStr) -> Result<OwnedFd> {
+    pub(crate) fn open_at<T: AsRawFd>(parent_fd: &T, child_name: &CStr) -> Result<OwnedFd> {
         const FLAGS: c_int = O_CLOEXEC | O_DIRECTORY | O_NONBLOCK | O_RDONLY;
 
         let rawfd = parent_fd.as_raw_fd();
@@ -574,11 +574,7 @@ impl DirEntry {
 
     #[inline]
     #[must_use]
-    // THIS HACK HERE IS SO UGLY IM SO SORRY
-    // BASICALLY IF non getdents supported then from_fd for `ReadDir` can fail because it relies on fdopendir
-    // fdopendir can fail due to bad alloc and some other weird edge cases
-    // As this is an ugly implementation detail, may refactor this to be a bit nicer.
-    pub(crate) fn is_empty_at(&self, opt_fd: Option<BorrowedFd>) -> bool {
+    pub(crate) fn is_empty_at<T: AsRawFd>(&self, opt_fd: Option<&T>) -> bool {
         match self.file_type() {
             FileType::RegularFile => opt_fd.map_or_else(
                 || self.file_size().is_ok_and(|size| size == 0),
@@ -1065,7 +1061,7 @@ impl DirEntry {
     Returns `DirEntryError::IOError` if the stat operation fails
     */
     #[inline]
-    pub fn get_lstatat(&self, fd: BorrowedFd) -> Result<stat> {
+    pub fn get_lstatat<T: AsRawFd>(&self, fd: &T) -> Result<stat> {
         stat_syscall!(fstatat, fd, self.file_name_ptr(), AT_SYMLINK_NOFOLLOW)
     }
 
@@ -1171,7 +1167,7 @@ impl DirEntry {
 
     */
     #[inline]
-    pub fn get_statat(&self, fd: BorrowedFd) -> Result<stat> {
+    pub fn get_statat<T: AsRawFd>(&self, fd: &T) -> Result<stat> {
         stat_syscall!(fstatat, fd, self.file_name_ptr(), 0)
     }
 
@@ -1284,7 +1280,7 @@ impl DirEntry {
     }
 
     #[inline]
-    pub(crate) fn check_symlink_traversibility_at(&self, opt_fd: Option<BorrowedFd>) -> bool {
+    pub(crate) fn check_symlink_traversibility_at<T: AsRawFd>(&self, opt_fd: Option<&T>) -> bool {
         debug_assert!(
             self.file_type().is_symlink(),
             "we only expect symlinks to use this function(hence private)"
@@ -1618,7 +1614,7 @@ impl DirEntry {
         clippy::cast_possible_truncation,
         reason = "needs to be in u32 for chrono"
     )]
-    pub(crate) fn modified_time_at(&self, opt_fd: Option<BorrowedFd>) -> Result<DateTime<Utc>> {
+    pub(crate) fn modified_time_at<T: AsRawFd>(&self, opt_fd: Option<&T>) -> Result<DateTime<Utc>> {
         let statted = opt_fd.map_or_else(|| self.get_lstat(), |fd| self.get_lstatat(fd))?;
 
         DateTime::from_timestamp(

@@ -158,9 +158,11 @@ impl<const BUFFER_SIZE: usize> From<OwnedFd> for OwnedFdDir<BUFFER_SIZE> {
 impl<const BUFFER_SIZE: usize> OwnedFdDir<BUFFER_SIZE> {
     #[inline]
     pub(crate) const fn new(fd: OwnedFd) -> Self {
-        const { assert!(BUFFER_SIZE.is_multiple_of(8), "Must be multiple of 8") };
-        const { assert!(BUFFER_SIZE <= i32::MAX as _, "Size must be below i32::MAX") };
-        const { assert!(BUFFER_SIZE >= 512, "Should be reasonably bigger.") }
+        const {
+            assert!(BUFFER_SIZE.is_multiple_of(8), "Must be multiple of 8");
+            assert!(BUFFER_SIZE <= i32::MAX as _, "Size must be below i32::MAX");
+            assert!(BUFFER_SIZE >= 1024, "Should be reasonably bigger.")
+        }
         Self {
             fd,
             syscall_buffer: MaybeUninit::uninit(),

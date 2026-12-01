@@ -65,19 +65,18 @@ fn test_eof() {
         ) -> libc::ssize_t;
     } // Compile error if this doesn't link.
 
-    const BUFFER_SIZE: usize = 4096;
-
     let tmp = std::env::temp_dir();
 
     let empty = tmp.join("_________________MACOSEOFTESTINGDIR");
-    let _ = std::fs::remove_dir_all(&empty);
+    assert!(!empty.exists(), "shouldnt exist");
+    let _ = std::fs::remove_dir_all(&empty); //paranoid
     std::fs::create_dir_all(&empty).expect("MACOS empty dir not created!");
 
     assert!(
         std::fs::read_dir(&empty)
             .expect("impossible")
-            .collect::<Vec<_>>()
-            .is_empty(),
+            .next()
+            .is_none(),
         "Testing dir is not empty" // this should never happen
     );
     // Guaranteed null terminated
@@ -88,23 +87,30 @@ fn test_eof() {
     // SAFETY: guaranteed null terminated
     let get_fd = unsafe { libc::open(empty_cstring.as_ptr(), FLAGS) };
 
+    //#[repr(align(8))]
+    // struct AlignedBuffer<const N: usize>([u8; N]);
+
     assert!(get_fd >= 0, "Unexpected error in opening  directory!");
-    let mut buffer = [0u8; BUFFER_SIZE];
-    let mut base_pointer = 0i64;
-    // SAFETY: valid buffer+size+pointer
+    #[repr(C, align(8))]
+    struct AlignedBuf([u8; BUFFER_SIZE]);
+
+    const BUFFER_SIZE: usize = 4096;
+    let mut buf = AlignedBuf([0u8; BUFFER_SIZE]);
+    let mut base_pointer: libc::off_t = 0;
+
+    // SAFETY: valid buffer + size + pointer
     unsafe {
         __getdirentries64(
             get_fd,
-            buffer.as_mut_ptr().cast(),
+            (&raw mut buf.0).cast(),
             BUFFER_SIZE,
             &raw mut base_pointer,
         )
     };
 
-    let last_four_bytes =
-        u32::from_ne_bytes((&buffer[BUFFER_SIZE - 4..]).try_into().expect("impossible")) & 1;
-    let has_eof = last_four_bytes == 1;
-    // If the last 4 bytes==1 then it has EOF trick
+    let has_eof =
+        u32::from_ne_bytes(buf.0[BUFFER_SIZE - 4..].try_into().expect("impossible")) & 1 == 1;
+    // If the last 4 bytes & 1 == 1 then it has the EOF trick
 
     if has_eof {
         println!("cargo:rustc-cfg=has_eof_trick")
@@ -149,9 +155,9 @@ fn check_dirent_has_field(cfg_name: &str) {
 }
 
 fn main() {
-    test_eof();
     #[cfg(unix)]
     {
+        test_eof();
         flag_for_faster_readdir();
 
         let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };

@@ -102,6 +102,7 @@ impl DirStream for OwnedDir {
 #[repr(align(8))] // only used as writable uninit memory.
 struct AlignedBuffer<const SIZE: usize>([u8; SIZE]);
 
+#[cfg(has_faster_readdir)]
 impl<const BUFFER_SIZE: usize> AlignedBuffer<BUFFER_SIZE> {
     #[inline(always)]
     #[expect(clippy::inline_always, reason = "trivial OP")]

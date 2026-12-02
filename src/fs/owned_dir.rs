@@ -102,6 +102,21 @@ impl DirStream for OwnedDir {
 #[repr(align(8))] // only used as writable uninit memory.
 struct AlignedBuffer<const SIZE: usize>([u8; SIZE]);
 
+impl<const BUFFER_SIZE: usize> AlignedBuffer<BUFFER_SIZE> {
+    #[inline(always)]
+    #[expect(clippy::inline_always, reason = "trivial OP")]
+    /// We only have a constructor so JUST for the sake of validating the constants created with
+    const fn uninit() -> MaybeUninit<Self> {
+        const {
+            assert!(BUFFER_SIZE.is_multiple_of(8), "Must be mltiple of 8");
+            assert!(BUFFER_SIZE < i32::MAX as _, "Size must be below i32::MAX"); // You really shouldn't EVER ask for more than a 32/64kb basically.
+            assert!(BUFFER_SIZE >= 1024, "Should be reasonably bigger.");
+            assert!(BUFFER_SIZE == size_of::<Self>(), "Padding check"); //Check for padding (we dont want ANY, this will only fail if not a multiple of 8 but checking!)
+        } // maybeunit is repr transparent, good enough!
+        MaybeUninit::uninit()
+    }
+}
+
 /// An owned directory file descriptor that buffers batched `getdents`/`getdirentries64` reads,
 /// mirroring `readdir` semantics (all entries are returned, including `.` and `..`).
 ///
@@ -158,14 +173,9 @@ impl<const BUFFER_SIZE: usize> From<OwnedFd> for OwnedFdDir<BUFFER_SIZE> {
 impl<const BUFFER_SIZE: usize> OwnedFdDir<BUFFER_SIZE> {
     #[inline]
     pub(crate) const fn new(fd: OwnedFd) -> Self {
-        const {
-            assert!(BUFFER_SIZE.is_multiple_of(8), "Must be multiple of 8");
-            assert!(BUFFER_SIZE <= i32::MAX as _, "Size must be below i32::MAX");
-            assert!(BUFFER_SIZE >= 1024, "Should be reasonably bigger.")
-        }
         Self {
             fd,
-            syscall_buffer: MaybeUninit::uninit(),
+            syscall_buffer: AlignedBuffer::uninit(),
             offset: 0,
             remaining_bytes: 0,
             is_end_of_stream: false,

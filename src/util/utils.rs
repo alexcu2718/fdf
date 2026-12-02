@@ -42,7 +42,7 @@ use core::ffi::{CStr, c_char, c_int, c_void};
 pub unsafe fn getdents64(fd: c_int, bufptr: *mut c_void, bufsize: usize) -> isize {
     debug_assert!(!bufptr.is_null(), "Buffer  is null in getdents64");
     debug_assert!(bufptr.cast::<u64>().is_aligned(), "Buf not aligned to 8");
-    debug_assert!(bufsize <= c_int::MAX as _, "bufsize passed to GD64 too big");
+    debug_assert!(bufsize < i32::MAX as _, "bufsize passed to GD64 too big");
     #[cfg(any(
         target_os = "openbsd",
         target_os = "solaris",

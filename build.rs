@@ -1,7 +1,5 @@
 #![allow(clippy::undocumented_unsafe_blocks)]
 
-// Create a purposefully empty directory and test if the EOF trick is used by the kernel
-
 #[cfg(target_family = "unix")]
 fn flag_for_faster_readdir() {
     println!("cargo:rustc-check-cfg=cfg(has_faster_readdir)");
@@ -87,15 +85,14 @@ fn test_eof() {
     // SAFETY: guaranteed null terminated
     let get_fd = unsafe { libc::open(empty_cstring.as_ptr(), FLAGS) };
 
-    //#[repr(align(8))]
-    // struct AlignedBuffer<const N: usize>([u8; N]);
-
     assert!(get_fd >= 0, "Unexpected error in opening  directory!");
     #[repr(C, align(8))]
-    struct AlignedBuf([u8; BUFFER_SIZE]);
+    struct AlignedBuf<const N: usize = BUFFER_SIZE>([u8; N]);
 
     const BUFFER_SIZE: usize = 4096;
     let mut buf = AlignedBuf([0u8; BUFFER_SIZE]);
+
+    const { assert!(size_of::<AlignedBuf>() == BUFFER_SIZE, "PARANOIA") }
     let mut base_pointer: libc::off_t = 0;
 
     // SAFETY: valid buffer + size + pointer

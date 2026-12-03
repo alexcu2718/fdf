@@ -137,18 +137,6 @@ impl<T: ?Sized> Unique<T> {
         Self::from_non_null(NonNull::from_ref(reff))
     }
 
-    /// Like [`Self::from_ref`], but casts to a pointer of another type `U`.
-    #[inline(always)]
-    pub const fn from_ref_cast<U>(reff: &T) -> Unique<U> {
-        Self::from_ref(reff).cast::<U>()
-    }
-
-    /// Like [`Self::from_mut`], but casts to a pointer of another type `U`.
-    #[inline(always)]
-    pub const fn from_ref_mut_cast<U>(reff: &mut T) -> Unique<U> {
-        Self::from_mut(reff).cast::<U>()
-    }
-
     #[inline(always)]
     pub const fn from_mut(mreff: &mut T) -> Self {
         Self::from_non_null(NonNull::from_mut(mreff))

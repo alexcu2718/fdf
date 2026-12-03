@@ -302,7 +302,7 @@ impl<const BUFFER_SIZE: usize> DirStream for OwnedFdDir<BUFFER_SIZE> {
 
         // SAFETY: the buffer holds unread bytes, the offset is in bounds, and the buffer is aligned.
         let drnt = unsafe {
-            Unique::from_ref_cast::<dirent64>(&self.syscall_buffer).byte_add(self.offset)
+            Unique::from_ref(&self.syscall_buffer).byte_add(self.offset).cast::<dirent64>()
         };
         debug_assert!(drnt.is_aligned(), "Expected to be aligned, report this");
 

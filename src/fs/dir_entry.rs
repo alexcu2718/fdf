@@ -734,7 +734,7 @@ impl DirEntry {
 
     ```
     */
-    #[inline]
+    #[inline(never)]
     pub const fn file_name_cstr(&self) -> &CStr {
         let len = self.len() + 1 - self.file_name_index; // add 1 to include the null terminator
 
@@ -1402,6 +1402,12 @@ impl DirEntry {
        std::fs::remove_dir_all(tmp.parent().unwrap()).unwrap();
 
 
+       let dot_dir=DirEntry::new(".");
+
+       assert!(dot_dir.is_err() || dot_dir.as_ref().is_ok_and(|x| x.dirname()==b"."));
+
+
+
        let root_dir=DirEntry::new("/");
        assert!(root_dir.is_err() || root_dir.is_ok_and(|x| x.dirname()==b"/"));
 
@@ -1415,14 +1421,14 @@ impl DirEntry {
             "Indexing should always be within bounds"
         );
 
-        if self == b"/" {
-            return b"/";
+        if self.len() == 1 {
+            return self;
         }
 
         // SAFETY: the index is below the length of the path trivially
         unsafe {
             self //this is why we store the baseline, to check this and is hidden as above, its very useful and cheap
-                .get_unchecked(..self.file_name_index().saturating_sub(1))
+                .get_unchecked(..self.file_name_index() - 1)
                 .rsplit(|&b| b == b'/')
                 .next()
                 .unwrap_or(self.as_bytes())

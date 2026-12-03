@@ -5,7 +5,6 @@ use crate::{
     util,
 };
 use core::{cell::Cell, ffi::CStr, hint::assert_unchecked, mem::MaybeUninit, slice};
-use libc::{AT_SYMLINK_NOFOLLOW, fstatat};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
 
 /**
@@ -160,6 +159,9 @@ pub struct DirIter<S: DirStream> {
     /// Bookmarked base-path state (buffer + filename index + depth), reused for every entry
     /// (only constructed once per dir).
     path: Metadata,
+    /// Raw fd behind `fd`, cached once since it never changes for the iterator's lifetime.
+    /// Stored as a borrow checker hack basically.
+    dirfd: RawFd,
 }
 
 impl<S: DirStream> AsRawFd for DirIter<S> {
@@ -181,13 +183,12 @@ impl<S: DirStream> Iterator for DirIter<S> {
 
     #[inline]
     fn next(&mut self) -> Option<DirEntry> {
-        // Split the borrows: `drnt` borrows `self.fd` mutably, while building the entry only needs
-        // this is a REALLY ANNOYING HACK
-        let dirfd = self.as_raw_fd();
+        // `self.dirfd` is a plain field read (disjoint from `self.fd`), so it can be read here
+        // without conflicting with the mutable borrow of `self.fd` that `drnt` holds; unlike
         while let Some(drnt) = self.fd.next_pointer() {
             // avoids using strlen/strcmp on the pointer (avoids unnecessary non inlineable function calls)
             skip_dot_or_dot_dot_entries!(drnt, continue);
-            return Some(Self::construct_direntry(&mut self.path, dirfd, drnt));
+            return Some(Self::construct_direntry(&mut self.path, self.dirfd, drnt));
         }
         None
     }
@@ -235,9 +236,12 @@ impl<S: DirStream> DirIter<S> {
     /// full-path resolution for the child directory.
     #[inline]
     pub(crate) fn from_fd(dfd: OwnedFd, dir: &DirEntry) -> Result<Self> {
+        // Captured before `dfd` is consumed below; the fd value itself never changes afterwards.
+        let dirfd = dfd.as_raw_fd();
         S::from_owned_fd(dfd).map(|fd| Self {
             fd,
             path: dir.into(),
+            dirfd,
         })
     }
 
@@ -247,17 +251,17 @@ impl<S: DirStream> DirIter<S> {
     /// `drnt` must be a valid pointer freshly obtained from the directory stream behind `dirfd`.
     #[inline]
     #[rustfmt::skip]
-    fn construct_direntry(path: &mut Metadata, dirfd: RawFd, drnt: &Unique<dirent64>) -> DirEntry {
+    fn construct_direntry(path: &mut Metadata, fd: RawFd, drnt: &Unique<dirent64>) -> DirEntry {
         // Only fall back to an `fstatat` when the filesystem doesn't supply `d_type`
         // (skipping the syscall is a massive perf win).
         #[cfg(has_d_type)]
         // SAFETY: we just obtained this pointer and it hasn't been invalidated by advancing the stream
         let file_type = match FileType::from_dtype(unsafe { drnt.d_type() }) {
-            FileType::Unknown => Self::stat_filetype(dirfd, drnt),
+            FileType::Unknown => FileType::from_fd_dirent(fd,drnt),
             known => known,
         };
         #[cfg(not(has_d_type))]
-        let file_type = Self::stat_filetype(dirfd, drnt);
+        let file_type =FileType::from_fd_dirent(fd,drnt);
 
         DirEntry {
             path: path.copy_dname(drnt).into(),
@@ -268,12 +272,5 @@ impl<S: DirStream> DirIter<S> {
             file_name_index: path.file_index,
             is_cached_traversable: Cell::new(None), // Lazy cache for traversal checks
         }
-    }
-
-    /// Gets the `FileType` without following symlinks (same semantics as readdir/getdents)
-    #[inline]
-    #[rustfmt::skip]
-    fn stat_filetype(dirfd_: RawFd, drnt: &Unique<dirent64>) -> FileType {
-        stat_syscall!(fstatat,dirfd_,drnt.d_name(),AT_SYMLINK_NOFOLLOW,FileType::Unknown)
     }
 }

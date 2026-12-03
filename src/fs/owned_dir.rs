@@ -89,6 +89,7 @@ impl DirStream for OwnedDir {
     /// Returns the OS error if `fdopendir` fails (e.g. the fd is not a directory).
     #[inline]
     fn from_owned_fd(fd: OwnedFd) -> fs::Result<Self> {
+        use std::io::Error;
         // SAFETY: `fd` is a valid, open file descriptor owned by us.
         NonNull::new(unsafe { fdopendir(fd.as_raw_fd()) })
             // Ownership moves to the DIR stream, which closes the fd in `closedir`.
@@ -98,7 +99,7 @@ impl DirStream for OwnedDir {
                 current: None,
                 exhausted: None,
             })
-            .ok_or_else(|| os_error!().into())
+            .ok_or_else(|| Error::last_os_error().into())
     }
 
     #[inline]

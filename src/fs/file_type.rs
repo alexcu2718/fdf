@@ -117,8 +117,9 @@ impl FileType {
         */
     #[inline]
     #[must_use]
+    #[rustfmt::skip]
     pub fn from_fd_no_follow<T: AsRawFd>(fd: &T, filename: &CStr) -> Self {
-        stat_syscall!(fstatat, fd, filename.as_ptr(), AT_SYMLINK_NOFOLLOW, DTYPE)
+        stat_syscall!(fstatat, fd, filename.as_ptr(), AT_SYMLINK_NOFOLLOW, Self::Unknown)
     }
 
     /**
@@ -143,8 +144,9 @@ impl FileType {
     */
     #[inline]
     #[must_use]
+    #[rustfmt::skip]
     pub fn from_fd_follow<T: AsRawFd>(fd: &T, filename: &CStr) -> Self {
-        stat_syscall!(fstatat, fd, filename.as_ptr(), AT_SYMLINK_FOLLOW, DTYPE)
+        stat_syscall!(fstatat, fd, filename.as_ptr(), AT_SYMLINK_FOLLOW, Self::Unknown)
     }
 
     /// Returns true if this represents a directory  (cost free check)

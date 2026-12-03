@@ -137,6 +137,18 @@ impl<T: ?Sized> Unique<T> {
         Self::from_non_null(NonNull::from_ref(reff))
     }
 
+    /// Like [`Self::from_ref`], but casts to a pointer of another type `U`.
+    #[inline(always)]
+    pub const fn from_ref_cast<U>(reff: &T) -> Unique<U> {
+        Self::from_ref(reff).cast::<U>()
+    }
+
+    /// Like [`Self::from_mut`], but casts to a pointer of another type `U`.
+    #[inline(always)]
+    pub const fn from_ref_mut_cast<U>(reff: &mut T) -> Unique<U> {
+        Self::from_mut(reff).cast::<U>()
+    }
+
     #[inline(always)]
     pub const fn from_mut(mreff: &mut T) -> Self {
         Self::from_non_null(NonNull::from_mut(mreff))
@@ -190,7 +202,7 @@ impl<T: ?Sized> Unique<T> {
     pub const unsafe fn as_ref(&self) -> &T {
         // SAFETY: the caller must guarantee that `self` meets all the
         // requirements for a reference.
-        unsafe { &*self.as_ptr() }
+        unsafe { self.as_non_null().as_ref() }
     }
 
     /// Casts to a pointer of another type and passes ownership (IMPORTANT!)
@@ -216,13 +228,13 @@ impl<T: ?Sized> Unique<T> {
 
 impl<T: ?Sized> fmt::Debug for Unique<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Pointer::fmt(&self.0, f)
+        fmt::Pointer::fmt(&self.as_non_null(), f)
     }
 }
 
 impl<T: ?Sized> fmt::Pointer for Unique<T> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Pointer::fmt(&self.0, f)
+        fmt::Pointer::fmt(&self.as_non_null(), f)
     }
 }
 
@@ -244,5 +256,12 @@ impl<T: ?Sized> From<Unique<T>> for NonNull<T> {
     #[inline(always)]
     fn from(unique: Unique<T>) -> Self {
         unique.as_non_null()
+    }
+}
+
+impl<T: ?Sized> From<NonNull<T>> for Unique<T> {
+    #[inline(always)]
+    fn from(value: NonNull<T>) -> Self {
+        Self::from_non_null(value)
     }
 }

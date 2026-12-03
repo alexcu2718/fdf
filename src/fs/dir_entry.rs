@@ -406,7 +406,7 @@ impl DirEntry {
         // SAFETY: as above.
         let fd = unsafe { util::openat_nocancel(libc::AT_FDCWD, self.as_ptr(), FLAGS) };
         if fd < 0 {
-            return_os_error!()
+            return Err(os_error!().into());
         }
         // SAFETY: Checked for negative ret values
         Ok(unsafe { OwnedFd::from_raw_fd(fd) })
@@ -428,7 +428,7 @@ impl DirEntry {
         // SAFETY: as above
         let fd = unsafe { util::openat_nocancel(rawfd, child_name.as_ptr(), FLAGS) };
         if fd < 0 {
-            return_os_error!()
+            return Err(os_error!().into());
         }
         // SAFETY: checked for negative ret values
         Ok(unsafe { OwnedFd::from_raw_fd(fd) })
@@ -860,7 +860,7 @@ impl DirEntry {
         let ptr = unsafe { libc::realpath(self.as_ptr(), core::ptr::null_mut()) };
 
         if ptr.is_null() {
-            return_os_error!()
+            return Err(os_error!().into());
         }
 
         // SAFETY: ptr is valid and points to a null-terminated C string

@@ -5,7 +5,6 @@ use core::mem::{ManuallyDrop, MaybeUninit};
 use core::ptr::NonNull;
 use libc::{DIR, closedir, fdopendir};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, IntoRawFd, OwnedFd, RawFd};
-
 /// A source of raw `dirent64` pointers (`readdir` or a `getdents` buffer) over an open directory fd.
 pub trait DirStream: AsFd + AsRawFd + Sized {
     /// Wraps an owned directory fd.
@@ -16,7 +15,14 @@ pub trait DirStream: AsFd + AsRawFd + Sized {
     fn from_owned_fd(fd: OwnedFd) -> fs::Result<Self>;
 
     /// Returns ALL entries (including `.` and `..`); the pointer is only valid until the next call.
-    fn next_pointer(&mut self) -> Option<Unique<dirent64>>;
+    fn next_pointer(&mut self) -> Option<&Unique<dirent64>>;
+
+    /// Reports whether the stream has been fully consumed.
+    ///
+    /// Returns `None` if this can't be decided yet (`next_pointer` has not been called),
+    /// `Some(true)` once there are no more entries, and `Some(false)` while entries may remain.
+    #[must_use]
+    fn is_exhausted(&self) -> Option<bool>;
 
     /// Returns true if the directory has no entries besides `.` and `..`.
     #[inline]
@@ -34,7 +40,11 @@ pub trait DirStream: AsFd + AsRawFd + Sized {
 pub struct OwnedDir {
     dirp: NonNull<DIR>, // We store this but just need it for deref,we only acccess the pointer from within
     fdes: ManuallyDrop<OwnedFd>, //   We also don't want a non-inlineable glibc call to get the fd. (even if it's just pointer access)
-                                 // ManuallyDrop is most appropriate since we *are* manually managing it's drop.
+    // ManuallyDrop is most appropriate since we *are* manually managing it's drop.
+    /// Backing storage for the reference returned by `next_pointer`.
+    current: Option<Unique<dirent64>>,
+    /// `None` until `next_pointer` is first called, then whether the last call returned no entry.
+    exhausted: Option<bool>,
 }
 
 impl AsFd for OwnedDir {
@@ -80,21 +90,28 @@ impl DirStream for OwnedDir {
     #[inline]
     fn from_owned_fd(fd: OwnedFd) -> fs::Result<Self> {
         // SAFETY: `fd` is a valid, open file descriptor owned by us.
-        let ret: *mut DIR = unsafe { fdopendir(fd.as_raw_fd()) };
-        match NonNull::new(ret) {
+        NonNull::new(unsafe { fdopendir(fd.as_raw_fd()) })
             // Ownership moves to the DIR stream, which closes the fd in `closedir`.
-            Some(dirp) => Ok(Self {
+            .map(|dirp| Self {
                 dirp,
                 fdes: ManuallyDrop::new(fd),
-            }),
-            None => return_os_error!(),
-        }
+                current: None,
+                exhausted: None,
+            })
+            .ok_or_else(|| os_error!().into())
     }
 
     #[inline]
-    fn next_pointer(&mut self) -> Option<Unique<dirent64>> {
+    fn next_pointer(&mut self) -> Option<&Unique<dirent64>> {
         // SAFETY: passing a valid pointer, no other access is possible to this handle
-        Unique::new(unsafe { readdir64(self.dirp.as_ptr()) })
+        self.current = Unique::new(unsafe { readdir64(self.dirp.as_ptr()) });
+        self.exhausted = Some(self.current.is_none());
+        self.current.as_ref()
+    }
+
+    #[inline]
+    fn is_exhausted(&self) -> Option<bool> {
+        self.exhausted
     }
 }
 
@@ -136,6 +153,9 @@ pub struct OwnedFdDir<const BUFFER_SIZE: usize = { fs::BUFFER_SIZE }> {
     base_pointer: libc::off_t,
     /// Set once the kernel reports no more entries
     is_end_of_stream: bool,
+    /// Backing storage for the reference returned by `next_pointer`. It seems complex but it's actually just a usize.
+    // It is really NonNull::new(&raw const self.syscall_buffer).map(|y| y.byte_add(self.offset).cast::<dirent64>())
+    current: Option<Unique<dirent64>>,
 }
 
 #[cfg(has_faster_readdir)] // can't exist for `OwnedDir`
@@ -180,6 +200,7 @@ impl<const BUFFER_SIZE: usize> OwnedFdDir<BUFFER_SIZE> {
             offset: 0,
             remaining_bytes: 0,
             is_end_of_stream: false,
+            current: None,
             #[cfg(any(target_os = "macos", target_os = "freebsd"))]
             base_pointer: 0,
         }
@@ -263,7 +284,7 @@ impl<const BUFFER_SIZE: usize> OwnedFdDir<BUFFER_SIZE> {
 impl<const BUFFER_SIZE: usize> DirStream for OwnedFdDir<BUFFER_SIZE> {
     #[inline]
     fn from_owned_fd(fd: OwnedFd) -> fs::Result<Self> {
-        Ok(Self::new(fd))
+        Ok(fd.into())
     }
 
     /// Gets the next pointer from the `getdents` buffer, refilling it when exhausted.
@@ -272,7 +293,7 @@ impl<const BUFFER_SIZE: usize> DirStream for OwnedFdDir<BUFFER_SIZE> {
     /// The returned pointer is only valid until the next call.
     #[inline]
     #[rustfmt::skip]
-    fn next_pointer(&mut self) -> Option<Unique<dirent64>> {
+    fn next_pointer(&mut self) -> Option<&Unique<dirent64>> {
         while self.offset >= self.remaining_bytes {
             if !self.are_more_entries_remaining() {
                 return None;
@@ -281,13 +302,22 @@ impl<const BUFFER_SIZE: usize> DirStream for OwnedFdDir<BUFFER_SIZE> {
 
         // SAFETY: the buffer holds unread bytes, the offset is in bounds, and the buffer is aligned.
         let drnt = unsafe {
-            Unique::from(&self.syscall_buffer).byte_add(self.offset).cast::<dirent64>()
+            Unique::from_ref_cast::<dirent64>(&self.syscall_buffer).byte_add(self.offset)
         };
         debug_assert!(drnt.is_aligned(), "Expected to be aligned, report this");
 
         // SAFETY: we just obtained this pointer, so reading d_reclen is valid.
         self.offset += unsafe { drnt.d_reclen() }; //d_reclen=size of struct in bytes, so we advance offset to next entry.
 
-        Some(drnt)
+        self.current = Some(drnt);
+        self.current.as_ref()
+    }
+    /// `None` before the first read; `Some(true)` once the kernel reported the end and the buffer is drained.
+    #[inline]
+    fn is_exhausted(&self) -> Option<bool> {
+        if self.remaining_bytes == 0 && !self.is_end_of_stream {
+            return None;
+        }
+        Some(self.is_end_of_stream && self.offset >= self.remaining_bytes)
     }
 }

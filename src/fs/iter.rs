@@ -181,11 +181,13 @@ impl<S: DirStream> Iterator for DirIter<S> {
 
     #[inline]
     fn next(&mut self) -> Option<DirEntry> {
-        // SAFETY: the underlying fd/directory stream is kept open and valid for the lifetime of `self`
-        while let Some(drnt) = unsafe { self.get_next_entry() } {
+        // Split the borrows: `drnt` borrows `self.fd` mutably, while building the entry only needs
+        // `self.path` and the raw fd.
+        let dirfd = self.as_raw_fd();
+        while let Some(drnt) = self.fd.next_pointer() {
             // avoids using strlen/strcmp on the pointer (avoids unnecessary non inlineable function calls)
             skip_dot_or_dot_dot_entries!(drnt, continue);
-            return Some(self.construct_direntry(&drnt));
+            return Some(Self::construct_direntry(&mut self.path, dirfd, drnt));
         }
         None
     }
@@ -208,16 +210,16 @@ impl<S: DirStream> DirIter<S> {
     Filtering of these entries should be handled by the caller if desired.
 
     # Returns
-    - `Some(Unique<dirent64>)` when a directory entry is successfully read
+    - `Some(&Unique<dirent64>)` when a directory entry is successfully read
     - `None` when the end of directory is reached or if an error occurs
 
     # Safety
     The directory stream is always valid and open for the lifetime of `self` (the destructor closes it).
     The returned pointer is only valid until the next call to `get_next_entry`; it must be
-    consumed (e.g. via `construct_entry`) before advancing the stream again.
+    consumed before advancing the stream again.
     */
     #[inline]
-    pub unsafe fn get_next_entry(&mut self) -> Option<Unique<dirent64>> {
+    pub unsafe fn get_next_entry(&mut self) -> Option<&Unique<dirent64>> {
         self.fd.next_pointer()
     }
 
@@ -242,34 +244,40 @@ impl<S: DirStream> DirIter<S> {
     /// Constructs a `DirEntry` from a directory entry pointer, combining the entry's metadata
     /// with the parent directory's path stored in the path buffer.
     ///
-    /// `drnt` must be a valid pointer freshly obtained from [`Self::get_next_entry`].
+    /// `drnt` must be a valid pointer freshly obtained from the directory stream behind `dirfd`.
     #[inline]
-    pub fn construct_direntry(&mut self, drnt: &Unique<dirent64>) -> DirEntry {
+    fn construct_direntry(path: &mut Metadata, dirfd: RawFd, drnt: &Unique<dirent64>) -> DirEntry {
         // Only fall back to an `fstatat` when the filesystem doesn't supply `d_type`
         // (skipping the syscall is a massive perf win).
         #[cfg(has_d_type)]
         // SAFETY: we just obtained this pointer and it hasn't been invalidated by advancing the stream
         let file_type = match FileType::from_dtype(unsafe { drnt.d_type() }) {
-            FileType::Unknown => self.stat_filetype(drnt),
+            FileType::Unknown => Self::stat_filetype(dirfd, drnt),
             known => known,
         };
         #[cfg(not(has_d_type))]
-        let file_type = self.stat_filetype(drnt);
+        let file_type = Self::stat_filetype(dirfd, drnt);
 
         DirEntry {
-            path: self.path.copy_dname(drnt).into(),
+            path: path.copy_dname(drnt).into(),
             // SAFETY: as above
             inode: unsafe { drnt.d_ino() },
             file_type,
-            depth: self.path.depth + 1,
-            file_name_index: self.path.file_index,
+            depth: path.depth + 1,
+            file_name_index: path.file_index,
             is_cached_traversable: Cell::new(None), // Lazy cache for traversal checks
         }
     }
 
     /// Gets the `FileType` without following symlinks (same semantics as readdir/getdents)
     #[inline]
-    fn stat_filetype(&self, drnt: &Unique<dirent64>) -> FileType {
-        stat_syscall!(fstatat, self, drnt.d_name(), AT_SYMLINK_NOFOLLOW, DTYPE)
+    fn stat_filetype(dirfd: RawFd, drnt: &Unique<dirent64>) -> FileType {
+        stat_syscall!(
+            fstatat,
+            dirfd,
+            drnt.d_name(),
+            AT_SYMLINK_NOFOLLOW,
+            FileType::Unknown
+        )
     }
 }

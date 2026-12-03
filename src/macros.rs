@@ -290,18 +290,16 @@ macro_rules! const_from_env {
     };
 }
 
-/// Extremely simple macro for getting rid of boiler blates
-macro_rules! return_os_error {
-    () => {{
-        return Err(std::io::Error::last_os_error().into());
-    }};
+/// Extremely simple macro for getting rid of boilerplate
+macro_rules! os_error {
+    () => {{ ::std::io::Error::last_os_error() }};
 }
 
 /// Macro for safely calling stat-like functions and handling the result, I might make it public?
 macro_rules! stat_syscall {
     // For fstatat with flags
     ($syscall:path, $fd:expr, $path:expr, $flags:expr) => {{
-        let mut stat_buf = ::core::mem::MaybeUninit::<libc::stat>::uninit();
+        let mut stat_buf = ::core::mem::MaybeUninit::<::libc::stat>::uninit();
         // SAFETY:
         // - The path is guaranteed to be null-terminated (CStr)
         let res = unsafe { $syscall($fd.as_raw_fd(), $path, stat_buf.as_mut_ptr(), $flags) };
@@ -312,11 +310,11 @@ macro_rules! stat_syscall {
         } else {
             // Pinned to `DirEntryError` explicitly (rather than a generic `.into()`) so that call
             // sites using `?` aren't ambiguous between converting here vs. at the `?`.
-            Err::<libc::stat, $crate::DirEntryError>(::std::io::Error::last_os_error().into())
+            Err::<::libc::stat, $crate::DirEntryError>(os_error!().into())
         }
     }};
     // For fstatat with flags - returns FileType directly (kinda like an internal black magic tool for me to save writing so much duplicate code)
-    ($syscall:path, $fd:expr, $path:expr, $flags:expr,DTYPE) => {{
+    ($syscall:path, $fd:expr, $path:expr, $flags:expr,$alternative:expr) => {{
         let mut stat_buf = ::core::mem::MaybeUninit::<::libc::stat>::uninit();
         // SAFETY:
         // - The path is guaranteed to be null-terminated (CStr)
@@ -326,13 +324,13 @@ macro_rules! stat_syscall {
             // SAFETY: If the return code is 0, we know it's been initialised properly
             $crate::fs::FileType::from_stat(&unsafe { stat_buf.assume_init() })
         } else {
-            $crate::fs::FileType::Unknown
+            $alternative
         }
     }};
 
     // For stat/lstat with path pointer
     ($syscall:path, $path_ptr:expr) => {{
-        let mut stat_buf = ::core::mem::MaybeUninit::<libc::stat>::uninit();
+        let mut stat_buf = ::core::mem::MaybeUninit::<::libc::stat>::uninit();
         // SAFETY: We know the path is valid because internally it's a cstr
         let res = unsafe { $syscall($path_ptr, stat_buf.as_mut_ptr()) };
 

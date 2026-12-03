@@ -63,16 +63,13 @@ impl Metadata {
             file_index: len + needs_slash,
             depth: path.depth,
         }
-        /* for 'len' we only read up to len bytes, so inc the ase it's not a directory, we intentionally omit the last slash by truncation.*/
+        // for 'len' we only read up to len bytes, so inc the ase it's not a directory, we intentionally omit the last slash by truncation.
     }
 
     #[inline]
     /// Total allocated size of the internal vector that holds the path buffer
     const fn allocated_size(&self) -> usize {
-        let allocated_sz = self.buffer.len();
-        debug_assert!(allocated_sz <= self.buffer.capacity(), "");
-        // trivial check, this should always be true, debug invariant.
-        allocated_sz
+        self.buffer.len()
     }
 
     #[inline(never)]
@@ -180,11 +177,10 @@ impl<S: DirStream> AsFd for DirIter<S> {
 
 impl<S: DirStream> Iterator for DirIter<S> {
     type Item = DirEntry;
-
     #[inline]
     fn next(&mut self) -> Option<DirEntry> {
         // `self.dirfd` is a plain field read (disjoint from `self.fd`), so it can be read here
-        // without conflicting with the mutable borrow of `self.fd` that `drnt` holds; unlike
+        // without conflicting with the mutable borrow of `self.fd` that `drnt` holds.
         while let Some(drnt) = self.fd.next_pointer() {
             // avoids using strlen/strcmp on the pointer (avoids unnecessary non inlineable function calls)
             skip_dot_or_dot_dot_entries!(drnt, continue);

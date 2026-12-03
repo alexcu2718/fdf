@@ -601,8 +601,8 @@ impl DirEntry {
     fn is_empty_from_fd(fd: OwnedFd) -> bool {
         #[cfg(has_faster_readdir)]
         {
-            let mut dir: fs::OwnedFdDir = fs::OwnedFdDir::new(fd);
-            dir.is_empty()
+            // Use a smaller buffer than needed in getdents(etc), we don't need to request massive amounts
+            fs::OwnedFdDir::<1024>::new(fd).is_empty()
         }
         #[cfg(not(has_faster_readdir))]
         {

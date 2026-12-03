@@ -130,7 +130,7 @@ impl Metadata {
  a safe Rust interface over the underlying C library functions.
 
 */
-pub type ReadDir = DirIter<OwnedDir>;
+pub type ReadDir<'dir> = DirIter<'dir, OwnedDir>;
 
 /**
 High-throughput directory iterator backed by `getdents` or `getdirentries`,
@@ -144,53 +144,38 @@ High-throughput directory iterator backed by `getdents` or `getdirentries`,
  metadata lookups when the filesystem does not provide a usable entry type.
 */
 #[cfg(has_faster_readdir)]
-pub type GetDents<const BUFFER_SIZE: usize = { fs::BUFFER_SIZE }> =
-    DirIter<fs::OwnedFdDir<BUFFER_SIZE>>;
+pub type GetDents<'dir, const BUFFER_SIZE: usize = { fs::BUFFER_SIZE }> =
+    DirIter<'dir, fs::OwnedFdDir<BUFFER_SIZE>>;
 
 /// Directory iterator shared by [`ReadDir`] and [`GetDents`]: a raw entry stream plus the
 /// bookmarked base path used to build each entry's full path.
 #[derive(Debug)]
-pub struct DirIter<S: DirStream> {
+pub struct DirIter<'dir, S: DirStream> {
     /// The owned directory stream, closed when the iterator is dropped.
     fd: S,
     /// Bookmarked base-path state (buffer + filename index + depth), reused for every entry
     /// (only constructed once per dir).
     path: Metadata,
-    /// Raw fd behind `fd`, cached once since it never changes for the iterator's lifetime.
-    /// Stored as a borrow checker hack basically.
-    dirfd: RawFd,
+    /// `BorrowedFd` behind `fd`, cached once since it never changes for the iterator's lifetime.
+    // Stored as a borrow checker hack basically.
+    dirfd: BorrowedFd<'dir>,
 }
 
-impl<S: DirStream> AsRawFd for DirIter<S> {
+impl<S: DirStream> AsRawFd for DirIter<'_, S> {
     #[inline]
     fn as_raw_fd(&self) -> RawFd {
-        self.fd.as_raw_fd()
+        self.dirfd.as_raw_fd()
     }
 }
 
-impl<S: DirStream> AsFd for DirIter<S> {
+impl<S: DirStream> AsFd for DirIter<'_, S> {
     #[inline]
     fn as_fd(&self) -> BorrowedFd<'_> {
-        self.fd.as_fd()
+        self.dirfd.as_fd()
     }
 }
 
-impl<S: DirStream> Iterator for DirIter<S> {
-    type Item = DirEntry;
-    #[inline]
-    fn next(&mut self) -> Option<DirEntry> {
-        // `self.dirfd` is a plain field read (disjoint from `self.fd`), so it can be read here
-        // without conflicting with the mutable borrow of `self.fd` that `drnt` holds.
-        while let Some(drnt) = self.fd.next_pointer() {
-            // avoids using strlen/strcmp on the pointer (avoids unnecessary non inlineable function calls)
-            skip_dot_or_dot_dot_entries!(drnt, continue);
-            return Some(Self::construct_direntry(&mut self.path, self.dirfd, drnt));
-        }
-        None
-    }
-}
-
-impl<S: DirStream> DirIter<S> {
+impl<S: DirStream> DirIter<'_, S> {
     /**
     Reads the next directory entry using the libc `readdir` function.
 
@@ -233,11 +218,12 @@ impl<S: DirStream> DirIter<S> {
     #[inline]
     pub(crate) fn from_fd(dfd: OwnedFd, dir: &DirEntry) -> Result<Self> {
         // Captured before `dfd` is consumed below; the fd value itself never changes afterwards.
-        let dirfd = dfd.as_raw_fd();
+        let rawfd = dfd.as_raw_fd();
         S::from_owned_fd(dfd).map(|fd| Self {
             fd,
             path: dir.into(),
-            dirfd,
+            // SAFETY: valid until S is dropped.
+            dirfd: unsafe { BorrowedFd::borrow_raw(rawfd) },
         })
     }
 
@@ -247,7 +233,7 @@ impl<S: DirStream> DirIter<S> {
     /// `drnt` must be a valid pointer freshly obtained from the directory stream behind `dirfd`.
     #[inline]
     #[rustfmt::skip]
-    fn construct_direntry(path: &mut Metadata, fd: RawFd, drnt: &Unique<dirent64>) -> DirEntry {
+    fn construct_direntry(path: &mut Metadata, fd: BorrowedFd<'_>, drnt: &Unique<dirent64>) -> DirEntry {
         // Only fall back to an `fstatat` when the filesystem doesn't supply `d_type`
         // (skipping the syscall is a massive perf win).
         #[cfg(has_d_type)]
@@ -268,5 +254,20 @@ impl<S: DirStream> DirIter<S> {
             file_name_index: path.file_index,
             is_cached_traversable: Cell::new(None), // Lazy cache for traversal checks
         }
+    }
+}
+
+impl<S: DirStream> Iterator for DirIter<'_, S> {
+    type Item = DirEntry;
+    #[inline]
+    fn next(&mut self) -> Option<DirEntry> {
+        // `self.dirfd` is a plain field read (disjoint from `self.fd`), so it can be read here
+        // without conflicting with the mutable borrow of `self.fd` that `drnt` holds.
+        while let Some(drnt) = self.fd.next_pointer() {
+            // avoids using strlen/strcmp on the pointer (avoids unnecessary non inlineable function calls)
+            skip_dot_or_dot_dot_entries!(drnt, continue);
+            return Some(Self::construct_direntry(&mut self.path, self.dirfd, drnt));
+        }
+        None
     }
 }

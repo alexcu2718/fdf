@@ -5,7 +5,10 @@ use libc::{
     DT_SOCK, DT_UNKNOWN, S_IFMT, fstatat, mode_t,
 };
 use std::{
-    os::{fd::AsRawFd, fd::RawFd, unix::fs::FileTypeExt as _},
+    os::{
+        fd::{AsRawFd, BorrowedFd},
+        unix::fs::FileTypeExt as _,
+    },
     path::Path,
 };
 
@@ -153,7 +156,7 @@ impl FileType {
     #[must_use]
     #[inline]
     #[rustfmt::skip]
-    pub(crate) fn from_fd_dirent(fd: RawFd, drnt: &Unique<dirent64>) -> Self {
+    pub(crate) fn from_fd_dirent(fd: BorrowedFd<'_>, drnt: &Unique<dirent64>) -> Self {
         stat_syscall!(fstatat, fd, drnt.d_name(), AT_SYMLINK_NOFOLLOW, Self::Unknown)
     }
 

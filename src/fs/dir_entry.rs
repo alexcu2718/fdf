@@ -1699,7 +1699,7 @@ impl DirEntry {
     ```
     */
     #[inline]
-    pub fn readdir(&self) -> Result<ReadDir> {
+    pub fn readdir(&self) -> Result<ReadDir<'_>> {
         ReadDir::new(self)
     }
 
@@ -1733,7 +1733,7 @@ impl DirEntry {
     */
     #[inline]
     #[cfg(has_faster_readdir)]
-    pub fn getdents(&self) -> Result<fs::GetDents> {
+    pub fn getdents(&self) -> Result<fs::GetDents<'_>> {
         fs::GetDents::new(self)
     }
 }

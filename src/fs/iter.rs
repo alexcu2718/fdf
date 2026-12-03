@@ -182,7 +182,7 @@ impl<S: DirStream> Iterator for DirIter<S> {
     #[inline]
     fn next(&mut self) -> Option<DirEntry> {
         // Split the borrows: `drnt` borrows `self.fd` mutably, while building the entry only needs
-        // `self.path` and the raw fd.
+        // this is a REALLY ANNOYING HACK
         let dirfd = self.as_raw_fd();
         while let Some(drnt) = self.fd.next_pointer() {
             // avoids using strlen/strcmp on the pointer (avoids unnecessary non inlineable function calls)
@@ -246,6 +246,7 @@ impl<S: DirStream> DirIter<S> {
     ///
     /// `drnt` must be a valid pointer freshly obtained from the directory stream behind `dirfd`.
     #[inline]
+    #[rustfmt::skip]
     fn construct_direntry(path: &mut Metadata, dirfd: RawFd, drnt: &Unique<dirent64>) -> DirEntry {
         // Only fall back to an `fstatat` when the filesystem doesn't supply `d_type`
         // (skipping the syscall is a massive perf win).
@@ -271,13 +272,8 @@ impl<S: DirStream> DirIter<S> {
 
     /// Gets the `FileType` without following symlinks (same semantics as readdir/getdents)
     #[inline]
-    fn stat_filetype(dirfd: RawFd, drnt: &Unique<dirent64>) -> FileType {
-        stat_syscall!(
-            fstatat,
-            dirfd,
-            drnt.d_name(),
-            AT_SYMLINK_NOFOLLOW,
-            FileType::Unknown
-        )
+    #[rustfmt::skip]
+    fn stat_filetype(dirfd_: RawFd, drnt: &Unique<dirent64>) -> FileType {
+        stat_syscall!(fstatat,dirfd_,drnt.d_name(),AT_SYMLINK_NOFOLLOW,FileType::Unknown)
     }
 }

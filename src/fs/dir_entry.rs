@@ -1382,60 +1382,6 @@ impl DirEntry {
     }
 
     /**
-    Returns the directory name of the file (as bytes)
-    ```
-    use fdf::fs::DirEntry;
-    use std::fs::File;
-    use std::io::Write;
-
-    // Test 1: Regular file path with directory structure
-    let tmp = std::env::temp_dir().join("test_dir/file.txt");
-    if let Some(parent) = tmp.parent() {
-       std::fs::create_dir_all(parent).unwrap();
-       }
-       File::create(&tmp).unwrap();
-
-       let entry = DirEntry::new(&tmp).unwrap();
-       assert_eq!(entry.dirname(), b"test_dir");
-
-       std::fs::remove_file(&tmp).unwrap();
-       std::fs::remove_dir_all(tmp.parent().unwrap()).unwrap();
-
-
-       let dot_dir=DirEntry::new(".");
-
-       assert!(dot_dir.is_err() || dot_dir.as_ref().is_ok_and(|x| x.dirname()==b"."));
-
-
-
-       let root_dir=DirEntry::new("/");
-       assert!(root_dir.is_err() || root_dir.is_ok_and(|x| x.dirname()==b"/"));
-
-       ```
-       */
-    #[inline]
-    #[must_use]
-    pub fn dirname(&self) -> &[u8] {
-        debug_assert!(
-            self.file_name_index() <= self.len(),
-            "Indexing should always be within bounds"
-        );
-
-        if self.len() == 1 {
-            return self;
-        }
-
-        // SAFETY: the index is below the length of the path trivially
-        unsafe {
-            self //this is why we store the baseline, to check this and is hidden as above, its very useful and cheap
-                .get_unchecked(..self.file_name_index() - 1)
-                .rsplit(|&b| b == b'/')
-                .next()
-                .unwrap_or(self.as_bytes())
-        }
-    }
-
-    /**
       Extracts the extension of the file name, if any.
 
      The extension is defined as the substring after the last dot (`.`) character

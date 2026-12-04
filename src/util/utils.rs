@@ -313,6 +313,7 @@ pub const unsafe fn dirent_const_time_strlen(drnt: *const dirent64) -> usize {
         const MIN_DIRENT_SIZE: usize = DNAME_START.next_multiple_of(8);
         // Compile time assert to immediately cancel the build if invalidated
         const { assert!(MIN_DIRENT_SIZE == 24, "dirent min size must be 24!") };
+        const { assert!(PADDING_SHIFT >= 40, "Should never happen") }
         const { assert!(align_of::<dirent64>() == align_of::<u64>(), " not aligned!") };
         const LO_U64: u64 = 0x0101_0101_0101_0101;
         const HI_U64: u64 = 0x8080_8080_8080_8080;

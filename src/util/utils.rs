@@ -306,6 +306,10 @@ pub const unsafe fn dirent_const_time_strlen(drnt: *const dirent64) -> usize {
         use core::{mem::offset_of, num::NonZeroU64};
         // Offset from the start of the struct to the beginning of d_name.
         const DIRENT_HEADER_START: usize = offset_of!(dirent64, d_name);
+        // The amount of bits we need to cover in padding, from d_reclen to d_name, on Linux it should be 24, but other os could support it
+        const PADDING_SHIFT: usize = (DIRENT_HEADER_START - offset_of!(dirent64, d_reclen)) * 8;
+        const { assert!(PADDING_SHIFT <= 24, "Should never happen") };
+
         // Access the last field and then round up to find the minimum struct size
         const MIN_DIRENT_SIZE: usize = DIRENT_HEADER_START.next_multiple_of(8);
         // Compile time assert to immediately cancel the build if invalidated
@@ -340,19 +344,25 @@ pub const unsafe fn dirent_const_time_strlen(drnt: *const dirent64) -> usize {
 
             For the minimum valid directory-entry size(24), subtracting 25 underflows by one.
             Because the subtraction is wrapping and performed as a u64, the result becomes u64::MAX:
+            (as noted above, reclen is ALWAYS multiple of 8, so the only wrapping will occur for size 24)
 
-            shifting this right by 40 bits leaves exactly the low 24 bits set:
+            shifting this right by 40/48 bits (dependent) bits leaves exactly the low 24 bits set:
         */
         #[cfg(target_endian = "little")]
-        let mask = (reclen as u64).wrapping_sub(25) >> 40;
+        let mask = (reclen as u64).wrapping_sub(25) >> const { 64 - PADDING_SHIFT };
 
         // Big endian has the bits in the correct position however we only want the first 3 bytes. The reclen value
         // for anything >=24, so 32,40 etc,.. will be poison the mask, at the LSB.
         #[cfg(target_endian = "big")]
-        let mask = (reclen as u64).wrapping_sub(25) & 0xFFFF_FF00_0000_0000; // Could cast to a u32, shift by 8 then cast back to u64 but that's horrible
+        let mask = (reclen as u64).wrapping_sub(25) & const { u64::MAX << (64 - PADDING_SHIFT) }; // Could cast to a u32, shift by 8 then cast back to u64 but that's horrible
         // not checking the asm on that...
+
+        #[rustfmt::skip]
         debug_assert!(
-            (reclen == 24 && mask == u64::from_ne_bytes([0xFF, 0xFF, 0xFF, 0, 0, 0, 0, 0]))
+            (reclen == 24
+                && mask
+                    == u64::from_ne_bytes([ 0xFF * ((PADDING_SHIFT >= 1) as u8),0xFF * ((PADDING_SHIFT >= 2) as u8),0xFF * ((PADDING_SHIFT >= 3) as u8),0,0,0,0,0])
+                )
                 || (mask == 0 && reclen != 24),
             "Checking condition holds"
         );

@@ -304,14 +304,13 @@ pub const unsafe fn dirent_const_time_strlen(drnt: *const dirent64) -> usize {
     // On these systems where we need a bit of 'black magic' (no d_namlen field)
     {
         use core::{mem::offset_of, num::NonZeroU64};
-        // Offset from the start of the struct to the beginning of d_name.
-        const DIRENT_HEADER_START: usize = offset_of!(dirent64, d_name);
+        const DNAME_START: usize = offset_of!(dirent64, d_name);
         // The amount of bits we need to cover in padding, from d_reclen to d_name, on Linux it should be 24, but other os could support it
-        const PADDING_SHIFT: usize = (DIRENT_HEADER_START - offset_of!(dirent64, d_reclen)) * 8;
-        const { assert!(PADDING_SHIFT <= 24, "Should never happen") };
+        const PADDING_SHIFT: usize = 64 - (DNAME_START - offset_of!(dirent64, d_reclen)) * 8;
+        const { assert!(PADDING_SHIFT >= 40, "Should never happen") };
 
         // Access the last field and then round up to find the minimum struct size
-        const MIN_DIRENT_SIZE: usize = DIRENT_HEADER_START.next_multiple_of(8);
+        const MIN_DIRENT_SIZE: usize = DNAME_START.next_multiple_of(8);
         // Compile time assert to immediately cancel the build if invalidated
         const { assert!(MIN_DIRENT_SIZE == 24, "dirent min size must be 24!") };
         const { assert!(align_of::<dirent64>() == align_of::<u64>(), " not aligned!") };
@@ -349,19 +348,17 @@ pub const unsafe fn dirent_const_time_strlen(drnt: *const dirent64) -> usize {
             shifting this right by 40/48 bits (dependent) bits leaves exactly the low 16/24 bits set:
         */
         #[cfg(target_endian = "little")]
-        let mask = (reclen as u64).wrapping_sub(25) >> const { 64 - PADDING_SHIFT };
+        let mask = (reclen as u64).wrapping_sub(25) >> PADDING_SHIFT;
 
         // Big endian has the bits in the correct position however we only want the first 3 bytes. The reclen value
         // for anything >=24, so 32,40 etc,.. will be poison the mask, at the LSB.
         #[cfg(target_endian = "big")]
-        let mask = (reclen as u64).wrapping_sub(25) & const { u64::MAX << (64 - PADDING_SHIFT) }; // Could cast to a u32, shift by 8 then cast back to u64 but that's horrible
-        // not checking the asm on that...
+        let mask = (reclen as u64).wrapping_sub(25) & const { u64::MAX << PADDING_SHIFT }; // should be 2 instructions on BE, sub+rdclir (or something along those lines)
 
         #[rustfmt::skip]
         debug_assert!(
             (reclen == 24
-                && mask //ugly hack im sorry.
-                    == u64::from_ne_bytes([ 0xFF * ((PADDING_SHIFT >= 8) as u8),0xFF * ((PADDING_SHIFT >= 16) as u8),0xFF * ((PADDING_SHIFT >= 24) as u8),0,0,0,0,0])
+                && mask == u64::from_ne_bytes([ 0xFF*((PADDING_SHIFT<=56) as u8),0xFF*((PADDING_SHIFT<=48) as u8),0xFF * ((PADDING_SHIFT<= 40) as u8),0,0,0,0,0])
                 )
                 || (mask == 0 && reclen != 24),
             "Checking condition holds"
@@ -435,13 +432,13 @@ pub const unsafe fn dirent_const_time_strlen(drnt: *const dirent64) -> usize {
         from that word toward the total string length.
         */
 
-        let ret = reclen - DIRENT_HEADER_START + byte_pos - 8;
+        let namlen = reclen - DNAME_START + byte_pos - 8;
         debug_assert!(
             //SAFETY: should never matter because debug assert checks pointer validity above.
-            ret == unsafe { strlen((&raw const (*drnt).d_name).cast()) },
+            namlen == unsafe { strlen((&raw const (*drnt).d_name).cast()) },
             "const swar dirent length calculation failed!"
         );
-        ret
+        namlen
     }
 }
 

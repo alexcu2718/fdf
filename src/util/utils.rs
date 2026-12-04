@@ -334,19 +334,19 @@ pub const unsafe fn dirent_const_time_strlen(drnt: *const dirent64) -> usize {
         // Create a mask for the first 3 bytes in the case where reclen==24, this handles the big endian case too.
         /* When the record length is 24/`MIN_DIRENT_SIZE`, the kernel may insert nulls before d_name.
         Which will exist on index's 16/17/18  the d_name starts at 19, so anything before is invalid anyway.
-        The index 16/17 will contain the reclen, eg, for 24 it will simply be [24,0], if 256 it'll be [0,1]
+        The index 16/17 will contain the reclen, eg, for 24 it will simply be [24,0], (2nd bit will be non 0 for >255 )
         the index 18 will contain the d_type, if it's unknown, then it'll be 0
 
         Mask them out to avoid false detection of a terminator.*/
 
         /*
-            This hacky expression generates a 24-bit mask without using a comparison or branch.
+            This hacky expression generates a 16/24-bit mask without using a comparison or branch.
 
             For the minimum valid directory-entry size(24), subtracting 25 underflows by one.
             Because the subtraction is wrapping and performed as a u64, the result becomes u64::MAX:
             (as noted above, reclen is ALWAYS multiple of 8, so the only wrapping will occur for size 24)
 
-            shifting this right by 40/48 bits (dependent) bits leaves exactly the low 24 bits set:
+            shifting this right by 40/48 bits (dependent) bits leaves exactly the low 16/24 bits set:
         */
         #[cfg(target_endian = "little")]
         let mask = (reclen as u64).wrapping_sub(25) >> const { 64 - PADDING_SHIFT };
@@ -360,8 +360,8 @@ pub const unsafe fn dirent_const_time_strlen(drnt: *const dirent64) -> usize {
         #[rustfmt::skip]
         debug_assert!(
             (reclen == 24
-                && mask
-                    == u64::from_ne_bytes([ 0xFF * ((PADDING_SHIFT >= 1) as u8),0xFF * ((PADDING_SHIFT >= 2) as u8),0xFF * ((PADDING_SHIFT >= 3) as u8),0,0,0,0,0])
+                && mask //ugly hack im sorry.
+                    == u64::from_ne_bytes([ 0xFF * ((PADDING_SHIFT >= 8) as u8),0xFF * ((PADDING_SHIFT >= 16) as u8),0xFF * ((PADDING_SHIFT >= 24) as u8),0,0,0,0,0])
                 )
                 || (mask == 0 && reclen != 24),
             "Checking condition holds"

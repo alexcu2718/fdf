@@ -303,23 +303,25 @@ pub const unsafe fn dirent_const_time_strlen(drnt: *const dirent64) -> usize {
     #[cfg(not(has_d_namlen))]
     // On these systems where we need a bit of 'black magic' (no d_namlen field)
     {
-        use core::{mem::offset_of, num::NonZeroU64};
+        use core::{mem::offset_of, num::NonZero};
         const DNAME_START: usize = offset_of!(dirent64, d_name);
-        // The amount of bits we need to cover in padding, from d_reclen to d_name, on Linux it should be 24, but other os could support it
+        // The amount of bits(out of 64) we consider valid, need to write this up more
         const PADDING_SHIFT: usize = 64 - (DNAME_START - offset_of!(dirent64, d_reclen)) * 8;
-        const { assert!(PADDING_SHIFT >= 40, "Should never happen") };
 
         // Access the last field and then round up to find the minimum struct size
         const MIN_DIRENT_SIZE: usize = DNAME_START.next_multiple_of(8);
         // Compile time assert to immediately cancel the build if invalidated
-        const { assert!(MIN_DIRENT_SIZE == 24, "dirent min size must be 24!") };
-        const { assert!(PADDING_SHIFT >= 40, "Should never happen") }
-        const { assert!(align_of::<dirent64>() == align_of::<u64>(), " not aligned!") };
-        const LO_U64: u64 = 0x0101_0101_0101_0101;
-        const HI_U64: u64 = 0x8080_8080_8080_8080;
+        const {
+            assert!(MIN_DIRENT_SIZE == 24, "dirent min size must be 24!");
+            assert!(PADDING_SHIFT >= 40, "Should never happen");
+            assert!(align_of::<dirent64>() == align_of::<u64>(), " not aligned!")
+        };
+        const LO: u64 = u64::from_ne_bytes([0x01; 8]);
+        const HI: u64 = LO * 0x80;
 
         /*  SAFETY: `dirent` is valid by precondition */
         let reclen = unsafe { (*drnt).d_reclen } as usize;
+
         debug_assert!(reclen.is_multiple_of(8), "reclen not % 8==0");
         debug_assert!(reclen >= 24, "reclen must be >=24, likely a corrupted fs");
 
@@ -351,8 +353,8 @@ pub const unsafe fn dirent_const_time_strlen(drnt: *const dirent64) -> usize {
         #[cfg(target_endian = "little")]
         let mask = (reclen as u64).wrapping_sub(25) >> PADDING_SHIFT;
 
-        // Big endian has the bits in the correct position however we only want the first 3 bytes. The reclen value
-        // for anything >=24, so 32,40 etc,.. will be poison the mask, at the LSB.
+        // Big endian has an issue where because we want them on the 1-2-3 MSB bytes.
+        // Use a mask  to work around this
         #[cfg(target_endian = "big")]
         let mask = (reclen as u64).wrapping_sub(25) & const { u64::MAX << PADDING_SHIFT }; // should be 2 instructions on BE, sub+rdclir (or something along those lines)
 
@@ -399,9 +401,8 @@ pub const unsafe fn dirent_const_time_strlen(drnt: *const dirent64) -> usize {
 
         //SAFETY: The u64 can never be all 0's post-mask because the last word ALWAYS contains at least one NUL, which become 0x80
         #[cfg(target_endian = "little")]
-        let masked_word = unsafe {
-            NonZeroU64::new_unchecked(last_word.wrapping_sub(LO_U64) & !last_word & HI_U64)
-        };
+        let masked_word =
+            unsafe { NonZero::new_unchecked(last_word.wrapping_sub(LO) & !last_word & HI) };
 
         //http://0x80.pl/notesen/2016-11-28-simd-strfind.html#algorithm-1-generic-simd
         // ^ Reference for the BE algorithm
@@ -412,9 +413,7 @@ pub const unsafe fn dirent_const_time_strlen(drnt: *const dirent64) -> usize {
         #[cfg(target_endian = "big")]
         //SAFETY: as in LE version.
         let masked_word = unsafe {
-            NonZeroU64::new_unchecked(
-                (!last_word & !HI_U64).wrapping_add(LO_U64) & !last_word & HI_U64,
-            )
+            NonZero::new_unchecked((!last_word & !HI).wrapping_add(LO) & !last_word & HI)
         };
 
         // Find the position of the null terminator

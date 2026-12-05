@@ -20,6 +20,7 @@ struct Metadata<'dir> {
     file_index: usize,
     /// Depth of the bookmarked base path relative to the traversal root
     depth: u32,
+    // Used as an internal hack, may need to remove
     fd: BorrowedFd<'dir>,
 }
 
@@ -205,6 +206,35 @@ impl<S: DirStream> DirIter<'_, S> {
     The directory stream is always valid and open for the lifetime of `self` (the destructor closes it).
     The returned pointer is only valid until the next call to `get_next_entry`; it must be
     consumed before advancing the stream again.
+
+    # Examples
+
+    ```
+    use fdf::fs::DirEntry;
+    use std::fs::{self, File};
+
+    let temp_dir = std::env::temp_dir().join("test_get_next_entry");
+    fs::create_dir(&temp_dir).unwrap();
+    File::create(temp_dir.join("file1.txt")).unwrap();
+
+    let dir = DirEntry::new(&temp_dir).unwrap();
+    let mut iter = dir.readdir().unwrap();
+
+    // The returned reference borrows the stream, so copy the name out before advancing.
+    // SAFETY: each name is copied before the next call to `get_next_entry`.
+    let mut names: Vec<_> = std::iter::from_fn(|| unsafe {
+        iter.get_next_entry().map(|entry| entry.d_name_cstr().to_owned())
+    })
+    .collect();
+    names.sort();
+
+    // Unlike the `Iterator` implementation, "." and ".." are included.
+    assert_eq!(names.len(), 3);
+    assert_eq!(names[0].as_bytes(), b".");
+    assert_eq!(names[1].as_bytes(), b"..");
+    assert_eq!(names[2].as_bytes(), b"file1.txt");
+    fs::remove_dir_all(&temp_dir).unwrap();
+    ```
     */
     #[inline]
     pub unsafe fn get_next_entry(&mut self) -> Option<&Unique<dirent64>> {
@@ -237,18 +267,17 @@ impl<S: DirStream> DirIter<'_, S> {
     ///
     /// `drnt` must be a valid pointer freshly obtained from the directory stream behind `dirfd`.
     #[inline]
-    #[rustfmt::skip]
     fn construct_direntry(meta: &mut Metadata, drnt: &Unique<dirent64>) -> DirEntry {
         // Only fall back to an `fstatat` when the filesystem doesn't supply `d_type`
         // (skipping the syscall is a massive perf win).
         #[cfg(has_d_type)]
         // SAFETY: we just obtained this pointer and it hasn't been invalidated by advancing the stream
         let file_type = match FileType::from_dtype(unsafe { drnt.d_type() }) {
-            FileType::Unknown => FileType::from_fd_dirent(meta.as_fd(),drnt),
+            FileType::Unknown => FileType::from_fd_dirent(meta.as_fd(), drnt),
             known => known,
         };
         #[cfg(not(has_d_type))]
-        let file_type =FileType::from_fd_dirent(meta.as_fd(),drnt);
+        let file_type = FileType::from_fd_dirent(meta.as_fd(), drnt);
 
         DirEntry {
             path: meta.copy_dname(drnt).into(),
@@ -264,10 +293,37 @@ impl<S: DirStream> DirIter<'_, S> {
 
 impl<S: DirStream> Iterator for DirIter<'_, S> {
     type Item = DirEntry;
+    /**
+    Returns the next [`DirEntry`] in the directory, skipping the "." and ".." entries.
+
+    Returns `None` once the directory is exhausted or if reading the stream fails.
+
+    # Examples
+
+    ```
+    use fdf::fs::DirEntry;
+    use std::fs::{self, File};
+
+    let temp_dir = std::env::temp_dir().join("test_dir_iter_next");
+    fs::create_dir(&temp_dir).unwrap();
+    File::create(temp_dir.join("file1.txt")).unwrap();
+
+    let dir = DirEntry::new(&temp_dir).unwrap();
+    // lazy test intended for CI target
+    #[cfg(not(target_os="linux"))]
+    let mut iter = dir.readdir().unwrap();
+    #[cfg(target_os="linux")] // works on mac/bsds/etc
+    let mut iter=dir.getdents().unwrap();
+
+    // "." and ".." are skipped, so the only entry is the file we created.
+    let entry = iter.next().unwrap();
+    assert_eq!(entry.file_name(), b"file1.txt");
+    assert!(iter.next().is_none());
+    fs::remove_dir_all(&temp_dir).unwrap();
+    ```
+    */
     #[inline]
-    fn next(&mut self) -> Option<DirEntry> {
-        // `self.dirfd` is a plain field read (disjoint from `self.fd`), so it can be read here
-        // without conflicting with the mutable borrow of `self.fd` that `drnt` holds.
+    fn next(&mut self) -> Option<Self::Item> {
         while let Some(drnt) = self.fd.next_pointer() {
             // avoids using strlen/strcmp on the pointer (avoids unnecessary non inlineable function calls)
             skip_dot_or_dot_dot_entries!(drnt, continue);

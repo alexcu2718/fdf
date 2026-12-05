@@ -14,25 +14,32 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
  so the two always stay in sync.
 */
 #[derive(Debug)]
-struct Metadata {
+struct Metadata<'dir> {
     buffer: Vec<MaybeUninit<u8>>,
     /// Index into `buffer` where filenames start (avoids recalculating)
     file_index: usize,
     /// Depth of the bookmarked base path relative to the traversal root
     depth: u32,
+    fd: BorrowedFd<'dir>,
 }
 
-impl From<&DirEntry> for Metadata {
+impl AsRawFd for Metadata<'_> {
     #[inline]
-    fn from(dentry: &DirEntry) -> Self {
-        Self::new(dentry)
+    fn as_raw_fd(&self) -> RawFd {
+        self.fd.as_raw_fd()
+    }
+}
+impl AsFd for Metadata<'_> {
+    #[inline]
+    fn as_fd(&self) -> BorrowedFd<'_> {
+        self.fd.as_fd()
     }
 }
 
-impl Metadata {
+impl Metadata<'_> {
     #[inline]
     #[expect(clippy::indexing_slicing, reason = "panic free")]
-    fn new(path: &DirEntry) -> Self {
+    fn new(path: &DirEntry, fd: BorrowedFd) -> Self {
         let needs_slash = usize::from(path != b"/");
         /*
         Fast-path filename capacity (+NUL is included in the filename during append).
@@ -62,6 +69,8 @@ impl Metadata {
             buffer,
             file_index: len + needs_slash,
             depth: path.depth,
+            // SAFETY: It is always a valid fd and this struct is ONLY EVER DROPPED when the main struct its part of is dropped.
+            fd: unsafe { BorrowedFd::borrow_raw(fd.as_raw_fd()) },
         }
         // for 'len' we only read up to len bytes, so inc the ase it's not a directory, we intentionally omit the last slash by truncation.
     }
@@ -153,25 +162,22 @@ pub type GetDents<'dir, const BUFFER_SIZE: usize = { fs::BUFFER_SIZE }> =
 pub struct DirIter<'dir, S: DirStream> {
     /// The owned directory stream, closed when the iterator is dropped.
     fd: S,
-    /// Bookmarked base-path state (buffer + filename index + depth), reused for every entry
+    /// Bookmarked base-path state (buffer + filename index + depth+static fd), reused for every entry
     /// (only constructed once per dir).
-    path: Metadata,
-    /// `BorrowedFd` behind `fd`, cached once since it never changes for the iterator's lifetime.
-    // Stored as a borrow checker hack basically.
-    dirfd: BorrowedFd<'dir>,
+    meta: Metadata<'dir>,
 }
 
 impl<S: DirStream> AsRawFd for DirIter<'_, S> {
     #[inline]
     fn as_raw_fd(&self) -> RawFd {
-        self.dirfd.as_raw_fd()
+        self.fd.as_raw_fd()
     }
 }
 
 impl<S: DirStream> AsFd for DirIter<'_, S> {
     #[inline]
     fn as_fd(&self) -> BorrowedFd<'_> {
-        self.dirfd.as_fd()
+        self.fd.as_fd()
     }
 }
 
@@ -218,12 +224,11 @@ impl<S: DirStream> DirIter<'_, S> {
     #[inline]
     pub(crate) fn from_fd(dfd: OwnedFd, dir: &DirEntry) -> Result<Self> {
         // Captured before `dfd` is consumed below; the fd value itself never changes afterwards.
-        let rawfd = dfd.as_raw_fd();
+        // SAFETY: valid until S is dropped.
+        let borrowed = unsafe { BorrowedFd::borrow_raw(dfd.as_raw_fd()) };
         S::from_owned_fd(dfd).map(|fd| Self {
             fd,
-            path: dir.into(),
-            // SAFETY: valid until S is dropped.
-            dirfd: unsafe { BorrowedFd::borrow_raw(rawfd) },
+            meta: Metadata::new(dir, borrowed),
         })
     }
 
@@ -233,25 +238,25 @@ impl<S: DirStream> DirIter<'_, S> {
     /// `drnt` must be a valid pointer freshly obtained from the directory stream behind `dirfd`.
     #[inline]
     #[rustfmt::skip]
-    fn construct_direntry(path: &mut Metadata, fd: BorrowedFd<'_>, drnt: &Unique<dirent64>) -> DirEntry {
+    fn construct_direntry(meta: &mut Metadata, drnt: &Unique<dirent64>) -> DirEntry {
         // Only fall back to an `fstatat` when the filesystem doesn't supply `d_type`
         // (skipping the syscall is a massive perf win).
         #[cfg(has_d_type)]
         // SAFETY: we just obtained this pointer and it hasn't been invalidated by advancing the stream
         let file_type = match FileType::from_dtype(unsafe { drnt.d_type() }) {
-            FileType::Unknown => FileType::from_fd_dirent(fd,drnt),
+            FileType::Unknown => FileType::from_fd_dirent(meta.as_fd(),drnt),
             known => known,
         };
         #[cfg(not(has_d_type))]
-        let file_type =FileType::from_fd_dirent(fd,drnt);
+        let file_type =FileType::from_fd_dirent(meta.as_fd(),drnt);
 
         DirEntry {
-            path: path.copy_dname(drnt).into(),
+            path: meta.copy_dname(drnt).into(),
             // SAFETY: as above
             inode: unsafe { drnt.d_ino() },
             file_type,
-            depth: path.depth + 1,
-            file_name_index: path.file_index,
+            depth: meta.depth + 1,
+            file_name_index: meta.file_index,
             is_cached_traversable: Cell::new(None), // Lazy cache for traversal checks
         }
     }
@@ -266,7 +271,7 @@ impl<S: DirStream> Iterator for DirIter<'_, S> {
         while let Some(drnt) = self.fd.next_pointer() {
             // avoids using strlen/strcmp on the pointer (avoids unnecessary non inlineable function calls)
             skip_dot_or_dot_dot_entries!(drnt, continue);
-            return Some(Self::construct_direntry(&mut self.path, self.dirfd, drnt));
+            return Some(Self::construct_direntry(&mut self.meta, drnt));
         }
         None
     }

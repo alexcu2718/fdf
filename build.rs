@@ -1,7 +1,5 @@
 #![allow(clippy::undocumented_unsafe_blocks)]
 
-// Create a purposefully empty directory and test if the EOF trick is used by the kernel
-
 #[cfg(target_family = "unix")]
 fn flag_for_faster_readdir() {
     println!("cargo:rustc-check-cfg=cfg(has_faster_readdir)");
@@ -18,16 +16,15 @@ fn flag_for_faster_readdir() {
     println!("cargo:rustc-cfg=has_faster_readdir")
 }
 
-#[cfg(not(all(target_os = "macos", target_pointer_width = "64")))]
-fn test_eof() {
-    // Tell cargo about the cfg we intend to use so `check-cfg` won't warn.
-    println!("cargo:rustc-check-cfg=cfg(has_eof_trick)");
-}
-
-#[cfg(all(target_os = "macos", target_pointer_width = "64"))]
 #[allow(clippy::expect_used, clippy::let_underscore_must_use)]
+#[cfg(unix)]
 fn test_eof() {
+    println!("cargo:rustc-check-cfg=cfg(has_eof_trick)");
+    if cfg!(not(all(target_os = "macos", target_pointer_width = "64"))) {
+        return;
+    }
     use std::os::unix::ffi::OsStrExt as _;
+
     /*
     https://github.com/apple-oss-distributions/Libc/blob/899a3b2d52d95d75e05fb286a5e64975ec3de757/gen/FreeBSD/opendir.c#L373-L392
     #if __DARWIN_64_BIT_INO_T
@@ -64,19 +61,18 @@ fn test_eof() {
         ) -> libc::ssize_t;
     } // Compile error if this doesn't link.
 
-    const BUFFER_SIZE: usize = 4096;
-
     let tmp = std::env::temp_dir();
 
     let empty = tmp.join("_________________MACOSEOFTESTINGDIR");
-    let _ = std::fs::remove_dir_all(&empty);
+    assert!(!empty.exists(), "shouldnt exist");
+    let _ = std::fs::remove_dir_all(&empty); //paranoid
     std::fs::create_dir_all(&empty).expect("MACOS empty dir not created!");
 
     assert!(
         std::fs::read_dir(&empty)
             .expect("impossible")
-            .collect::<Vec<_>>()
-            .is_empty(),
+            .next()
+            .is_none(),
         "Testing dir is not empty" // this should never happen
     );
     // Guaranteed null terminated
@@ -88,22 +84,28 @@ fn test_eof() {
     let get_fd = unsafe { libc::open(empty_cstring.as_ptr(), FLAGS) };
 
     assert!(get_fd >= 0, "Unexpected error in opening  directory!");
-    let mut buffer = [0u8; BUFFER_SIZE];
-    let mut base_pointer = 0i64;
-    // SAFETY: valid buffer+size+pointer
+    #[repr(C, align(8))]
+    struct AlignedBuf<const N: usize = BUFFER_SIZE>([u8; N]);
+
+    const BUFFER_SIZE: usize = 4096;
+    let mut buf = AlignedBuf([0u8; BUFFER_SIZE]);
+
+    const { assert!(size_of::<AlignedBuf>() == BUFFER_SIZE, "PARANOIA") }
+    let mut base_pointer: libc::off_t = 0;
+
+    // SAFETY: valid buffer + size + pointer
     unsafe {
         __getdirentries64(
             get_fd,
-            buffer.as_mut_ptr().cast(),
+            (&raw mut buf.0).cast(),
             BUFFER_SIZE,
             &raw mut base_pointer,
         )
     };
 
-    let last_four_bytes =
-        u32::from_ne_bytes((&buffer[BUFFER_SIZE - 4..]).try_into().expect("impossible")) & 1;
-    let has_eof = last_four_bytes == 1;
-    // If the last 4 bytes==1 then it has EOF trick
+    let has_eof =
+        u32::from_ne_bytes(buf.0[BUFFER_SIZE - 4..].try_into().expect("impossible")) & 1 == 1;
+    // If the last 4 bytes & 1 == 1 then it has the EOF trick
 
     if has_eof {
         println!("cargo:rustc-cfg=has_eof_trick")
@@ -148,9 +150,9 @@ fn check_dirent_has_field(cfg_name: &str) {
 }
 
 fn main() {
-    test_eof();
     #[cfg(unix)]
     {
+        test_eof();
         flag_for_faster_readdir();
 
         let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };

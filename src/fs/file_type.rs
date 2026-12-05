@@ -1,3 +1,4 @@
+use crate::{Unique, dirent64};
 use core::ffi::CStr;
 use libc::{
     AT_SYMLINK_FOLLOW, AT_SYMLINK_NOFOLLOW, DT_BLK, DT_CHR, DT_DIR, DT_FIFO, DT_LNK, DT_REG,
@@ -5,7 +6,7 @@ use libc::{
 };
 use std::{
     os::{
-        fd::{AsRawFd as _, BorrowedFd},
+        fd::{AsRawFd, BorrowedFd},
         unix::fs::FileTypeExt as _,
     },
     path::Path,
@@ -120,14 +121,9 @@ impl FileType {
         */
     #[inline]
     #[must_use]
-    pub fn from_fd_no_follow(fd: BorrowedFd, filename: &CStr) -> Self {
-        stat_syscall!(
-            fstatat,
-            fd.as_raw_fd(),
-            filename.as_ptr(),
-            AT_SYMLINK_NOFOLLOW,
-            DTYPE
-        )
+    #[rustfmt::skip]
+    pub fn from_fd_no_follow<T: AsRawFd>(fd: &T, filename: &CStr) -> Self {
+        stat_syscall!(fstatat, fd, filename.as_ptr(), AT_SYMLINK_NOFOLLOW, Self::Unknown)
     }
 
     /**
@@ -152,14 +148,16 @@ impl FileType {
     */
     #[inline]
     #[must_use]
-    pub fn from_fd_follow(fd: BorrowedFd, filename: &CStr) -> Self {
-        stat_syscall!(
-            fstatat,
-            fd.as_raw_fd(),
-            filename.as_ptr(),
-            AT_SYMLINK_FOLLOW,
-            DTYPE
-        )
+    #[rustfmt::skip]
+    pub fn from_fd_follow<T: AsRawFd>(fd: &T, filename: &CStr) -> Self {
+        stat_syscall!(fstatat, fd, filename.as_ptr(), AT_SYMLINK_FOLLOW, Self::Unknown)
+    }
+
+    #[must_use]
+    #[inline]
+    #[rustfmt::skip]
+    pub(crate) fn from_fd_dirent(fd: BorrowedFd<'_>, drnt: &Unique<dirent64>) -> Self {
+        stat_syscall!(fstatat, fd, drnt.d_name(), AT_SYMLINK_NOFOLLOW, Self::Unknown)
     }
 
     /// Returns true if this represents a directory  (cost free check)

@@ -4,7 +4,9 @@ use crate::{
     fs::{DirEntry, DirStream, FileType, OwnedDir, Result},
     util,
 };
-use core::{cell::Cell, ffi::CStr, hint::assert_unchecked, mem::MaybeUninit, slice};
+use core::{
+    cell::Cell, ffi::CStr, hint::assert_unchecked, marker::PhantomData, mem::MaybeUninit, slice,
+};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
 
 /**
@@ -127,6 +129,60 @@ impl Metadata<'_> {
         unsafe { CStr::from_bytes_with_nul_unchecked(bytes) }
     }
 
+    /**
+    Builds an owned [`DirEntry`] from a raw `dirent64` pointer, using the bookmarked base path.
+
+    This is the single place where a raw kernel/libc entry becomes a [`DirEntry`]. Each call:
+
+    1. Determines the [`FileType`]. `d_type` is used when the platform and filesystem supply it;
+       only when it is `DT_UNKNOWN` (or unavailable on the target) does it fall back to an
+       `fstatat` against the directory fd. Skipping that syscall is a major performance win.
+    2. Copies the entry name into the shared buffer after the base path (see [`Self::copy_dname`])
+       and allocates the full path (`base/name`) from it.
+    3. Records the inode (`d_ino`), `depth` (base depth + 1) and `file_name_index`
+       (where the filename starts inside the path, so `file_name()` is a free slice).
+
+    The shared buffer is overwritten on every call, which is why the returned [`DirEntry`] owns a
+    copy of the path rather than borrowing from `self`.
+
+    # Notes
+    - This does **not** filter `.` and `..`; [`Iterator::next`] does that before calling this.
+    - `drnt` must come from the stream this `Metadata` belongs to, and must not have been
+      invalidated by advancing that stream (the same rule as `get_next_entry`).
+    - Because `get_next_entry` borrows the whole [`DirIter`] mutably, you cannot hold its entry
+      and also call this through `iter.meta`. [`DirIter::next`] avoids that by borrowing the
+      stream and `meta` as disjoint fields, so prefer `next()` unless you are implementing
+      your own iterator on top of a [`DirStream`].
+
+    # Examples
+
+    The entry produced by this function is what [`DirIter::next`] yields:
+
+    ```
+    use fdf::fs::{DirEntry, FileType};
+    use std::fs::{self, File};
+
+    let temp_dir = std::env::temp_dir().join("test_construct_direntry");
+    fs::create_dir(&temp_dir).unwrap();
+    File::create(temp_dir.join("file1.txt")).unwrap();
+
+    let dir = DirEntry::new(&temp_dir).unwrap();
+    #[cfg(not(target_os = "linux"))]
+    let mut iter = dir.readdir().unwrap();
+    #[cfg(target_os = "linux")]
+    let mut iter = dir.getdents().unwrap();
+
+    let entry = iter.next().unwrap();
+    // The filename is the tail of the full path, which starts with the base path.
+    assert_eq!(entry.file_name(), b"file1.txt");
+    assert!(entry.as_bytes().starts_with(dir.as_bytes()));
+    assert!(entry.as_bytes().ends_with(b"/file1.txt"));
+    // One level deeper than the directory it was read from.
+    assert_eq!(entry.depth(), dir.depth() + 1);
+    assert_eq!(entry.file_type(), FileType::RegularFile);
+    fs::remove_dir_all(&temp_dir).unwrap();
+    ```
+    */
     #[inline]
     pub fn construct_direntry(&mut self, drnt: &Unique<dirent64>) -> DirEntry {
         // Only fall back to an `fstatat` when the filesystem doesn't supply `d_type`
@@ -153,40 +209,101 @@ impl Metadata<'_> {
 }
 
 /**
- POSIX-compliant directory iterator using libc's readdir
+ POSIX-compliant directory iterator using libc's `readdir`.
 
- This iterator traverses directory entries using the standard POSIX directory
- reading API. It automatically skips "." and ".." entries and provides
- a safe Rust interface over the underlying C library functions.
-
+ This iterator traverses directory entries using the standard POSIX directory-reading API
+ ([`OwnedDir`] owns the underlying `DIR*` stream). It automatically skips `.` and `..` entries
+ and provides a safe Rust interface over the underlying C library functions.
 */
 pub type ReadDir<'dir> = DirIter<'dir, OwnedDir>;
 
 /**
-High-throughput directory iterator backed by `getdents` or `getdirentries`,
- depending on the target platform.
+ High-throughput directory iterator backed by `getdents` or `getdirentries` (via
+ [`fs::OwnedFdDir`]), depending on the target platform.
 
- This implementation reads directory entries in batches directly from the kernel,
- which reduces libc overhead and is typically faster than `readdir` when walking
- large directories.
+ This implementation reads directory entries in batches directly from the kernel, which
+ reduces libc overhead and is typically faster than [`ReadDir`] (`readdir`) when walking large
+ directories.
 
- It also avoids implicit `stat` calls for each entry and only falls back to
- metadata lookups when the filesystem does not provide a usable entry type.
+ It also avoids implicit `stat` calls for each entry — see [`Metadata::construct_direntry`] —
+ and only falls back to metadata lookups via `fstatat` when the filesystem does not provide a
+ usable entry type.
 */
 #[cfg(has_faster_readdir)]
 pub type GetDents<'dir, const BUFFER_SIZE: usize = { fs::BUFFER_SIZE }> =
     DirIter<'dir, fs::OwnedFdDir<BUFFER_SIZE>>;
 
-/// Directory iterator shared by [`ReadDir`] and [`GetDents`]: a raw entry stream plus the
-/// bookmarked base path used to build each entry's full path.
+/**
+   Directory iterator shared by [`ReadDir`] and [`GetDents`]: a raw entry stream plus the
+   bookmarked base path used to build each entry's full path.
+
+   # Lending-style design
+
+   The raw stream is a *lending* iterator (see the `lending-iterator` / `streaming-iterator`
+   crates): [`DirIter::get_next_entry`] returns a reference *borrowed from the iterator itself*
+   (a pointer into the kernel/libc buffer), valid only until the next call. The borrow checker
+   therefore forbids advancing while an entry is still held, which `std::iter::Iterator` cannot
+   express.
+
+   The [`Iterator`] implementation sits on top of that: each step reads one raw entry, then
+   [`Metadata::construct_direntry`] copies it into an owned [`DirEntry`], so items can be
+   collected, sent across threads, etc.
+
+   # Path construction
+
+   The base directory path is written **once** into a single buffer (`meta`), followed by `/`.
+   For every entry only the filename (plus NUL) is copied after that slash
+   ([`Metadata::copy_dname`]) and the full path is allocated from the buffer. No per-entry
+   join/format/`strlen` is needed, and the buffer is reused for the whole directory.
+
+   ```text
+   buffer:  /home/user/dir/ file1.txt\0
+            ^ base path    ^ file_index (filenames start here, overwritten per entry)
+   ```
+
+   # Examples
+
+   ```
+   use fdf::fs::DirEntry;
+   use std::fs::{self, File};
+
+   let temp_dir = std::env::temp_dir().join("test_dir_iter_docs");
+   fs::create_dir(&temp_dir).unwrap();
+   File::create(temp_dir.join("a.txt")).unwrap();
+   File::create(temp_dir.join("b.txt")).unwrap();
+
+   let dir = DirEntry::new(&temp_dir).unwrap();
+   #[cfg(not(target_os = "linux"))]
+   let iter = dir.readdir().unwrap();
+   #[cfg(target_os = "linux")]
+   let iter = dir.getdents().unwrap();
+
+   // Items are owned, so they outlive the iterator step that produced them.
+   let mut names: Vec<_> = iter.map(|e| e.file_name().to_vec()).collect();
+   names.sort();
+   assert_eq!(names, [b"a.txt".to_vec(), b"b.txt".to_vec()]);
+   fs::remove_dir_all(&temp_dir).unwrap();
+   ```
+
+   See [`DirIter::get_next_entry`] for an example that drives the raw entry stream and
+   [`Metadata::construct_direntry`] manually, bypassing the [`Iterator`] impl.
+*/
 #[derive(Debug)]
+#[allow(clippy::partial_pub_fields)]
 pub struct DirIter<'dir, S: DirStream> {
-    /// The owned directory stream, closed when the iterator is dropped.
-    fd: S,
+    /// The raw entry stream, closed when the iterator is dropped.
+    ///
+    /// Public so callers can invoke [`DirStream::next_pointer`] directly (disjoint from
+    /// `meta`), mirroring what [`DirIter::next`] does internally — see
+    /// [`DirIter::get_next_entry`] for a worked example.
+    pub fd: S,
     /// Bookmarked base-path state (buffer + filename index + depth+static fd), reused for every entry
     /// (only constructed once per dir).
-    meta: Metadata<'dir>,
-    // TODO, Do I allow public access?
+    ///
+    /// Explicitly allowed public metadata for formation of full paths, see API examples how to use.
+    pub meta: Metadata<'dir>,
+    // Give it a marker so it can't be publicly constructed
+    _marker: PhantomData<S>,
 }
 
 impl<S: DirStream> AsRawFd for DirIter<'_, S> {
@@ -213,20 +330,22 @@ impl<S: DirStream> DirIter<'_, S> {
     The function handles the underlying directory stream management automatically,
     including positioning and error conditions.
 
-    This was *MAINLY* implemented to give a lower level interface so that one can use `std::iter::from_fn`
-    It's not meant to be used without explicit reason.
+    This was mainly implemented to expose a lower-level interface so that callers can drive the
+    stream themselves, e.g. with [`std::iter::from_fn`]. It is not meant to be used without an
+    explicit reason — prefer [`DirIter::next`] (via the [`Iterator`] impl) for normal traversal.
 
-    IMPORTANT: This function returns ALL directory entries, including "." and ".." entries.
-    Filtering of these entries should be handled by the caller if desired.
+    > **Note:** unlike [`DirIter::next`], this returns *all* directory entries, including `.`
+    > and `..`. Filtering those out is left to the caller.
 
     # Returns
-    - `Some(&Unique<dirent64>)` when a directory entry is successfully read
-    - `None` when the end of directory is reached or if an error occurs
+    `Some` with a reference to the next [`Unique<dirent64>`](Unique) when an entry is
+    successfully read, or `None` once the end of the directory is reached (or an error occurs).
 
     # Safety
-    The directory stream is always valid and open for the lifetime of `self` (the destructor closes it).
-    The returned pointer is only valid until the next call to `get_next_entry`; it must be
-    consumed before advancing the stream again.
+    The directory stream is always valid and open for the lifetime of `self` (the destructor
+    closes it). The returned pointer is only valid until the next call to
+    [`get_next_entry`](Self::get_next_entry); it must be consumed (e.g. copied out, or passed to
+    [`Metadata::construct_direntry`]) before advancing the stream again.
 
     # Examples
 
@@ -256,6 +375,40 @@ impl<S: DirStream> DirIter<'_, S> {
     assert_eq!(names[2].as_bytes(), b"file1.txt");
     fs::remove_dir_all(&temp_dir).unwrap();
     ```
+
+    Combined with [`Metadata::construct_direntry`], this is effectively a manual, inlined
+    reimplementation of [`DirIter::next`]: read a raw pointer via the public `fd` field (which
+    implements [`DirStream`](fs::DirStream)), skip `.`/`..`, then build an owned [`DirEntry`]
+    from it before advancing again. `fd` and `meta` are disjoint fields, so the borrow checker
+    accepts this without needing `unsafe` or the [`get_next_entry`](Self::get_next_entry)
+    wrapper at all:
+
+    ```
+    use fdf::fs::{DirEntry, DirStream};
+    use std::fs::{self, File};
+
+    let temp_dir = std::env::temp_dir().join("test_get_next_entry_construct");
+    fs::create_dir(&temp_dir).unwrap();
+    File::create(temp_dir.join("file1.txt")).unwrap();
+
+    let dir = DirEntry::new(&temp_dir).unwrap();
+    let mut iter = dir.readdir().unwrap();
+
+    let mut entries = Vec::new();
+    // `iter.fd.next_pointer()` borrows only `fd`, leaving `iter.meta` free to borrow below.
+    while let Some(drnt) = iter.fd.next_pointer() {
+        // `d_name_cstr` is cheap to check and avoids allocating for "." and "..".
+        let name = unsafe { drnt.d_name_cstr() }.to_bytes();
+        if name == b"." || name == b".." {
+            continue;
+        }
+        entries.push(iter.meta.construct_direntry(drnt));
+    }
+
+    assert_eq!(entries.len(), 1);
+    assert_eq!(entries[0].file_name(), b"file1.txt");
+    fs::remove_dir_all(&temp_dir).unwrap();
+    ```
     */
     #[inline]
     pub unsafe fn get_next_entry(&mut self) -> Option<&Unique<dirent64>> {
@@ -279,6 +432,7 @@ impl<S: DirStream> DirIter<'_, S> {
             // SAFETY: valid until S is dropped.
             meta: Metadata::new(dir, unsafe { BorrowedFd::borrow_raw(fd.as_raw_fd()) }),
             fd,
+            _marker: PhantomData,
         })
     }
 }
@@ -290,7 +444,15 @@ impl<S: DirStream> Iterator for DirIter<'_, S> {
 
     Returns `None` once the directory is exhausted or if reading the stream fails.
 
+    Each call reads one raw entry via [`DirIter::get_next_entry`] (skipping `.`/`..`) and then
+    hands it to [`Metadata::construct_direntry`] to build an owned [`DirEntry`]. Because the
+    result is owned, unlike the raw stream it does *not* borrow from `self`, so (unlike
+    `get_next_entry`) it can be freely stored, collected, or sent across threads between calls
+    to `next`.
+
     # Examples
+
+    Basic usage, matching a single created file:
 
     ```
     use fdf::fs::DirEntry;
@@ -311,6 +473,38 @@ impl<S: DirStream> Iterator for DirIter<'_, S> {
     let entry = iter.next().unwrap();
     assert_eq!(entry.file_name(), b"file1.txt");
     assert!(iter.next().is_none());
+    fs::remove_dir_all(&temp_dir).unwrap();
+    ```
+
+    Because items are owned [`DirEntry`]s, standard [`Iterator`] adapters work directly,
+    including collecting entries for both a file and a subdirectory into a `Vec`:
+
+    ```
+    use fdf::fs::{DirEntry, FileType};
+    use std::fs::{self, File};
+
+    let temp_dir = std::env::temp_dir().join("test_dir_iter_next_collect");
+    fs::create_dir(&temp_dir).unwrap();
+    File::create(temp_dir.join("file1.txt")).unwrap();
+    fs::create_dir(temp_dir.join("subdir")).unwrap();
+
+    let dir = DirEntry::new(&temp_dir).unwrap();
+    #[cfg(not(target_os="linux"))]
+    let iter = dir.readdir().unwrap();
+    #[cfg(target_os="linux")]
+    let iter = dir.getdents().unwrap();
+
+    // `collect` works because each yielded `DirEntry` is owned, not borrowed from `iter`.
+    let mut entries: Vec<DirEntry> = iter.collect();
+    entries.sort_by(|a, b| a.file_name().cmp(b.file_name()));
+
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].file_name(), b"file1.txt");
+    assert!(entries[0].is_regular_file());
+    assert_eq!(entries[1].file_name(), b"subdir");
+    assert!(entries[1].is_dir());
+    // Children are one level deeper than the directory they were read from.
+    assert_eq!(entries[0].depth(), dir.depth() + 1);
     fs::remove_dir_all(&temp_dir).unwrap();
     ```
     */

@@ -1604,19 +1604,17 @@ impl DirEntry {
     }
 
     /**
-     Returns an iterator over directory entries using the `readdir` API.
+     Returns a [`ReadDir`] iterator over directory entries using the libc `readdir` API.
 
-     This provides a higher-level, more portable interface for directory iteration
-     compared to `getdents`. Suitable for most use cases where maximum performance
-     isn't critical.
+     This is a higher-level, more portable interface for directory iteration compared to
+     [`Self::getdents`] — suitable for most use cases where maximum performance isn't critical.
 
      # Errors
-
      Returns `Err` if:
-     - The entry is not a directory
-     - Permission restrictions prevent reading the directory
-     - The directory has been removed or become inaccessible
-     - Any other system error occurs during directory opening/reading
+     - the entry is not a directory,
+     - permission restrictions prevent reading the directory,
+     - the directory has been removed or become inaccessible, or
+     - any other system error occurs during directory opening/reading.
 
      # Examples
 
@@ -1657,31 +1655,30 @@ impl DirEntry {
 
     //TODO add dragonflybsd
     /**
-    Low-level directory iterator backed by `getdents` or `getdirentries`,
-    depending on the target platform.
+    Returns a [`GetDents`](fs::GetDents) iterator: a low-level, high-throughput directory
+    iterator backed by `getdents` or `getdirentries`, depending on the target platform.
 
-    This method exposes the crate's high-throughput kernel-backed directory
-    iteration path. On Linux, Android, and several other Unix targets it uses
-    `getdents`, while macOS and FreeBSD use `getdirentries`.
+    This method exposes the crate's high-throughput kernel-backed directory iteration path. On
+    Linux, Android, and several other Unix targets it uses `getdents`, while macOS and FreeBSD
+    use `getdirentries`.
 
-    Entries are read in batches directly into an internal buffer, which reduces
-    libc overhead compared with `readdir`. It also avoids implicit per-entry
-    `stat` calls and only falls back to metadata lookups when the filesystem
-    does not report a usable entry type.
+    Entries are read in batches directly into an internal buffer, which reduces libc overhead
+    compared with [`Self::readdir`]. It also avoids implicit per-entry `stat` calls (see
+    [`Metadata::construct_direntry`](fs::Metadata::construct_direntry)) and only falls back to
+    metadata lookups when the filesystem does not report a usable entry type.
 
-    On macOS, the iterator also uses the EOF sentinel trick to avoid an extra
-    syscall when determining that the directory stream has been exhausted.
+    On macOS, the iterator also uses the EOF sentinel trick to avoid an extra syscall when
+    determining that the directory stream has been exhausted.
 
     # Platform
     - Linux, Android, OpenBSD, NetBSD, illumos, Solaris, macOS, and FreeBSD
     - `DragonFlyBSD` is not wired up yet
 
     # Errors
-    Returns `Err` when the directory cannot be opened or read, when the
-    target is not a directory, or when permissions prevent iteration.
+    Returns `Err` when the directory cannot be opened or read, when the target is not a
+    directory, or when permissions prevent iteration.
 
-
-    For examples, see the documentation on `readdir`.
+    For examples, see the documentation on [`Self::readdir`].
     */
     #[inline]
     #[cfg(has_faster_readdir)]

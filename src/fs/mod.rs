@@ -7,7 +7,7 @@ mod unique_dirent;
 pub use owned_dir::{DirStream, OwnedDir};
 
 #[cfg(has_faster_readdir)]
-pub use {iter::GetDents, owned_dir::OwnedFdDir, types::BUFFER_SIZE};
+pub use {iter::GetDents, iter::Metadata, owned_dir::OwnedFdDir, types::BUFFER_SIZE};
 
 #[cfg(target_os = "android")]
 pub(crate) const AT_EACCESS: libc::c_int = 0; // android being weird, again....

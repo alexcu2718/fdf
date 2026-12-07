@@ -2,13 +2,10 @@ use crate::{Unique, dirent64};
 use core::ffi::CStr;
 use libc::{
     AT_SYMLINK_FOLLOW, AT_SYMLINK_NOFOLLOW, DT_BLK, DT_CHR, DT_DIR, DT_FIFO, DT_LNK, DT_REG,
-    DT_SOCK, DT_UNKNOWN, S_IFMT, fstatat, mode_t,
+    DT_SOCK, DT_UNKNOWN, S_IFMT, fstatat, mode_t, stat,
 };
 use std::{
-    os::{
-        fd::{AsRawFd, BorrowedFd},
-        unix::fs::FileTypeExt as _,
-    },
+    os::{fd::AsRawFd, unix::fs::FileTypeExt as _},
     path::Path,
 };
 
@@ -156,7 +153,7 @@ impl FileType {
     #[must_use]
     #[inline]
     #[rustfmt::skip]
-    pub(crate) fn from_fd_dirent(fd: BorrowedFd<'_>, drnt: &Unique<dirent64>) -> Self {
+    pub(crate) fn from_fd_dirent<T: AsRawFd>(fd: &T, drnt: &Unique<dirent64>) -> Self {
         stat_syscall!(fstatat, fd, drnt.d_name(), AT_SYMLINK_NOFOLLOW, Self::Unknown)
     }
 
@@ -281,7 +278,7 @@ impl FileType {
     */
     #[must_use]
     #[inline]
-    pub const fn from_stat(stat: &libc::stat) -> Self {
+    pub const fn from_stat(stat: &stat) -> Self {
         Self::from_mode(stat.st_mode)
     }
 }
@@ -302,10 +299,10 @@ impl core::fmt::Display for FileType {
     }
 }
 
-impl From<&libc::stat> for FileType {
+impl From<&stat> for FileType {
     /// Converts a borrowed `libc::stat` to a `FileType`
     #[inline]
-    fn from(stat: &libc::stat) -> Self {
+    fn from(stat: &stat) -> Self {
         Self::from_stat(stat)
     }
 }

@@ -14,7 +14,7 @@ use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
  so the two always stay in sync.
 */
 #[derive(Debug)]
-struct Metadata<'dir> {
+pub struct Metadata<'dir> {
     buffer: Vec<MaybeUninit<u8>>,
     /// Index into `buffer` where filenames start (avoids recalculating)
     file_index: usize,
@@ -76,12 +76,6 @@ impl Metadata<'_> {
         // for 'len' we only read up to len bytes, so inc the ase it's not a directory, we intentionally omit the last slash by truncation.
     }
 
-    #[inline]
-    /// Total allocated size of the internal vector that holds the path buffer
-    const fn allocated_size(&self) -> usize {
-        self.buffer.len()
-    }
-
     #[inline(never)]
     fn reserve_for_long_name(&mut self, required_len: usize) {
         let current_len = self.buffer.len();
@@ -99,10 +93,11 @@ impl Metadata<'_> {
 
     Returns the resulting full path (base path + '/' + name) as a `&CStr`.
     */
-    fn copy_dname(&mut self, drnt: &Unique<dirent64>) -> &CStr {
+    pub fn copy_dname(&mut self, drnt: &Unique<dirent64>) -> &CStr {
+        // Where the start of the file name should be in the buffer.
+        let base_len = self.file_index;
         // SAFETY: just obtained, pointer is aligned, alive etc.
         let d_name_cstr = unsafe { drnt.d_name_cstr().to_bytes_with_nul() };
-        let base_len = self.file_index;
         let name_len = d_name_cstr.len(); //technically should be a u16 but we need it for indexing :( // we need +1 bc this strlen omits null terminator
         let required_len = base_len + name_len;
         //SAFETY: trivial, name_len=>1 (POSIX standard) ; ALLOWS US TO ELIDE BOUNDS CHECKS
@@ -110,10 +105,11 @@ impl Metadata<'_> {
         unsafe { assert_unchecked(required_len > base_len) };
 
         // Ensure the buffer can hold `required_len` bytes, growing it (cold path) if necessary.
-        if util::unlikely(required_len > self.allocated_size()) {
+        if util::unlikely(required_len > self.buffer.len()) {
             self.reserve_for_long_name(required_len);
         }
         // SAFETY: the branch above guarantees `buffer.len() >= required_len`.
+        // (Possibly due to )
         unsafe { assert_unchecked(required_len <= self.buffer.len()) }
         // Get the amount of the buffer we wish to initialise, truncated to the required length.
         let buffer = &mut self.buffer[..required_len];
@@ -129,6 +125,30 @@ impl Metadata<'_> {
         let bytes: &[u8] = unsafe { slice::from_raw_parts(buffer.as_ptr().cast(), required_len) };
         // SAFETY: guraranteed to have no interior nulls, length is suited etc etc.
         unsafe { CStr::from_bytes_with_nul_unchecked(bytes) }
+    }
+
+    #[inline]
+    pub fn construct_direntry(&mut self, drnt: &Unique<dirent64>) -> DirEntry {
+        // Only fall back to an `fstatat` when the filesystem doesn't supply `d_type`
+        // (skipping the syscall is a massive perf win).
+        #[cfg(has_d_type)]
+        // SAFETY: we just obtained this pointer and it hasn't been invalidated by advancing the stream
+        let file_type = match FileType::from_dtype(unsafe { drnt.d_type() }) {
+            FileType::Unknown => FileType::from_fd_dirent(self, drnt),
+            known => known,
+        };
+        #[cfg(not(has_d_type))]
+        let file_type = FileType::from_fd_dirent(self, drnt);
+
+        DirEntry {
+            path: self.copy_dname(drnt).into(),
+            // SAFETY: as above
+            inode: unsafe { drnt.d_ino() },
+            file_type,
+            depth: self.depth + 1,
+            file_name_index: self.file_index,
+            is_cached_traversable: Cell::new(None), // Lazy cache for traversal checks
+        }
     }
 }
 
@@ -166,6 +186,7 @@ pub struct DirIter<'dir, S: DirStream> {
     /// Bookmarked base-path state (buffer + filename index + depth+static fd), reused for every entry
     /// (only constructed once per dir).
     meta: Metadata<'dir>,
+    // TODO, Do I allow public access?
 }
 
 impl<S: DirStream> AsRawFd for DirIter<'_, S> {
@@ -253,41 +274,12 @@ impl<S: DirStream> DirIter<'_, S> {
     /// full-path resolution for the child directory.
     #[inline]
     pub(crate) fn from_fd(dfd: OwnedFd, dir: &DirEntry) -> Result<Self> {
-        // Captured before `dfd` is consumed below; the fd value itself never changes afterwards.
-        // SAFETY: valid until S is dropped.
-        let borrowed = unsafe { BorrowedFd::borrow_raw(dfd.as_raw_fd()) };
         S::from_owned_fd(dfd).map(|fd| Self {
+            // Captured before `dfd` is consumed below; the fd value itself never changes afterwards.
+            // SAFETY: valid until S is dropped.
+            meta: Metadata::new(dir, unsafe { BorrowedFd::borrow_raw(fd.as_raw_fd()) }),
             fd,
-            meta: Metadata::new(dir, borrowed),
         })
-    }
-
-    /// Constructs a `DirEntry` from a directory entry pointer, combining the entry's metadata
-    /// with the parent directory's path stored in the path buffer.
-    ///
-    /// `drnt` must be a valid pointer freshly obtained from the directory stream behind `dirfd`.
-    #[inline]
-    fn construct_direntry(meta: &mut Metadata, drnt: &Unique<dirent64>) -> DirEntry {
-        // Only fall back to an `fstatat` when the filesystem doesn't supply `d_type`
-        // (skipping the syscall is a massive perf win).
-        #[cfg(has_d_type)]
-        // SAFETY: we just obtained this pointer and it hasn't been invalidated by advancing the stream
-        let file_type = match FileType::from_dtype(unsafe { drnt.d_type() }) {
-            FileType::Unknown => FileType::from_fd_dirent(meta.as_fd(), drnt),
-            known => known,
-        };
-        #[cfg(not(has_d_type))]
-        let file_type = FileType::from_fd_dirent(meta.as_fd(), drnt);
-
-        DirEntry {
-            path: meta.copy_dname(drnt).into(),
-            // SAFETY: as above
-            inode: unsafe { drnt.d_ino() },
-            file_type,
-            depth: meta.depth + 1,
-            file_name_index: meta.file_index,
-            is_cached_traversable: Cell::new(None), // Lazy cache for traversal checks
-        }
     }
 }
 
@@ -324,10 +316,12 @@ impl<S: DirStream> Iterator for DirIter<'_, S> {
     */
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
+        //split into disjoint mutable borrows as self.
+
         while let Some(drnt) = self.fd.next_pointer() {
             // avoids using strlen/strcmp on the pointer (avoids unnecessary non inlineable function calls)
             skip_dot_or_dot_dot_entries!(drnt, continue);
-            return Some(Self::construct_direntry(&mut self.meta, drnt));
+            return Some(self.meta.construct_direntry(drnt));
         }
         None
     }

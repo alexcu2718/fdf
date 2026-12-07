@@ -92,9 +92,7 @@ impl Metadata<'_> {
     #[inline]
     /// Returns the [`FileType`] of the given `dirent64`, falling back to a `stat` syscall
     /// when `d_type` is unavailable or reports `DT_UNKNOWN`.
-    /// # Safety
-    /// The pointer must be valid and not invalidated by another `readdir`/`getdents(64)` call
-    pub unsafe fn get_filetype(&self, drnt: &Unique<dirent64>) -> FileType {
+    pub fn get_filetype(&self, drnt: &Unique<dirent64>) -> FileType {
         #[cfg(not(has_d_type))]
         {
             self._dirent_statcall(drnt)
@@ -220,8 +218,8 @@ impl Metadata<'_> {
             path: self.copy_dname(drnt).into(),
             // SAFETY: Just obtained, safe to access memory
             inode: unsafe { drnt.d_ino() },
-            // SAFETY: as above  // filetype Only fall back to an `fstatat` when the filesystem doesn't supply `d_type`  (skipping the syscall is a massive perf win).
-            file_type: unsafe { self.get_filetype(drnt) },
+            // filetype Only fall back to an `fstatat` when the filesystem doesn't supply `d_type`  (skipping the syscall is a massive perf win).
+            file_type: self.get_filetype(drnt),
             depth: self.depth + 1,
             file_name_index: self.file_index,
             is_cached_traversable: Cell::new(None), // Lazy cache for traversal checks
@@ -441,9 +439,9 @@ impl<S: DirStream> DirIter<'_, S> {
     #[inline]
     /// A simple wrapper around [`Metadata::get_filetype`].
     pub fn get_filetype(&self, drnt: &Unique<dirent64>) -> FileType {
-        // SAFETY: `drnt` is a valid reference obtained from this iterator's own stream,
+        // `drnt` is a valid reference obtained from this iterator's own stream,
         // so it has not been invalidated by another `readdir`/`getdents(64)` call.
-        unsafe { self.meta.get_filetype(drnt) }
+        self.meta.get_filetype(drnt)
     }
 
     /// Opens `dir` and wraps it in an iterator.

@@ -341,11 +341,12 @@ impl<S: DirStream> DirIter<'_, S> {
     `Some` with a reference to the next [`Unique<dirent64>`](Unique) when an entry is
     successfully read, or `None` once the end of the directory is reached (or an error occurs).
 
-    # Safety
+    # Note
     The directory stream is always valid and open for the lifetime of `self` (the destructor
-    closes it). The returned pointer is only valid until the next call to
-    [`get_next_entry`](Self::get_next_entry); it must be consumed (e.g. copied out, or passed to
-    [`Metadata::construct_direntry`]) before advancing the stream again.
+    closes it). The returned reference borrows `self` mutably, so the borrow checker enforces
+    that it is consumed (e.g. copied out, or passed to [`Metadata::construct_direntry`]) before
+    the next call to [`get_next_entry`](Self::get_next_entry) can advance the stream again —
+    no `unsafe` is required to uphold this.
 
     # Examples
 
@@ -361,9 +362,9 @@ impl<S: DirStream> DirIter<'_, S> {
     let mut iter = dir.readdir().unwrap();
 
     // The returned reference borrows the stream, so copy the name out before advancing.
-    // SAFETY: each name is copied before the next call to `get_next_entry`.
-    let mut names: Vec<_> = std::iter::from_fn(|| unsafe {
-        iter.get_next_entry().map(|entry| entry.d_name_cstr().to_owned())
+    let mut names: Vec<_> = std::iter::from_fn(|| {
+        iter.get_next_entry()
+            .map(|entry| unsafe { entry.d_name_cstr() }.to_owned())
     })
     .collect();
     names.sort();
@@ -380,8 +381,9 @@ impl<S: DirStream> DirIter<'_, S> {
     reimplementation of [`DirIter::next`]: read a raw pointer via the public `fd` field (which
     implements [`DirStream`](fs::DirStream)), skip `.`/`..`, then build an owned [`DirEntry`]
     from it before advancing again. `fd` and `meta` are disjoint fields, so the borrow checker
-    accepts this without needing `unsafe` or the [`get_next_entry`](Self::get_next_entry)
-    wrapper at all:
+    lets this borrow `fd` alone, leaving `meta` free — unlike
+    [`get_next_entry`](Self::get_next_entry), which takes `&mut self` and so would also lock
+    `meta` for the lifetime of the returned reference:
 
     ```
     use fdf::fs::{DirEntry, DirStream};
@@ -411,7 +413,7 @@ impl<S: DirStream> DirIter<'_, S> {
     ```
     */
     #[inline]
-    pub unsafe fn get_next_entry(&mut self) -> Option<&Unique<dirent64>> {
+    pub fn get_next_entry(&mut self) -> Option<&Unique<dirent64>> {
         self.fd.next_pointer()
     }
 

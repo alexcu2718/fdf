@@ -438,6 +438,14 @@ impl<S: DirStream> DirIter<'_, S> {
         self.fd.next_pointer()
     }
 
+    #[inline]
+    /// A simple wrapper around [`Metadata::get_filetype`].
+    pub fn get_filetype(&self, drnt: &Unique<dirent64>) -> FileType {
+        // SAFETY: `drnt` is a valid reference obtained from this iterator's own stream,
+        // so it has not been invalidated by another `readdir`/`getdents(64)` call.
+        unsafe { self.meta.get_filetype(drnt) }
+    }
+
     /// Opens `dir` and wraps it in an iterator.
     #[inline]
     pub(crate) fn new(dir: &DirEntry) -> Result<Self> {

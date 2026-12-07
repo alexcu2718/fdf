@@ -6,8 +6,7 @@ use crate::{
     walk::{DirEntryFilter, FilterType, finder::Finder},
 };
 
-use core::num::NonZeroU32;
-use core::num::NonZeroUsize;
+use core::num::{NonZeroU32, NonZeroUsize};
 use dashmap::DashSet;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
 use std::{

@@ -1,4 +1,3 @@
-use crate::{Unique, dirent64};
 use core::ffi::CStr;
 use libc::{
     AT_SYMLINK_FOLLOW, AT_SYMLINK_NOFOLLOW, DT_BLK, DT_CHR, DT_DIR, DT_FIFO, DT_LNK, DT_REG,
@@ -148,13 +147,6 @@ impl FileType {
     #[rustfmt::skip]
     pub fn from_fd_follow<T: AsRawFd>(fd: &T, filename: &CStr) -> Self {
         stat_syscall!(fstatat, fd, filename.as_ptr(), AT_SYMLINK_FOLLOW, Self::Unknown)
-    }
-
-    #[must_use]
-    #[inline]
-    #[rustfmt::skip]
-    pub(crate) fn from_fd_dirent<T: AsRawFd>(fd: &T, drnt: &Unique<dirent64>) -> Self {
-        stat_syscall!(fstatat, fd, drnt.d_name(), AT_SYMLINK_NOFOLLOW, Self::Unknown)
     }
 
     /// Returns true if this represents a directory  (cost free check)

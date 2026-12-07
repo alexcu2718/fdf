@@ -1,14 +1,14 @@
 #[allow(unused)]
 use crate::{
-    Unique, dirent64, fs,
-    fs::{DirEntry, DirStream, FileType, OwnedDir, Result},
+    Unique, dirent64,
+    fs::{self, DirEntry, DirStream, FileType, OwnedDir, Result},
     util,
 };
 use core::{
     cell::Cell, ffi::CStr, hint::assert_unchecked, marker::PhantomData, mem::MaybeUninit, slice,
 };
+use libc::{AT_SYMLINK_NOFOLLOW, fstatat};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
-
 /**
  Bookmarked path-construction state shared by every directory iterator.
 
@@ -76,6 +76,37 @@ impl Metadata<'_> {
             fd: unsafe { BorrowedFd::borrow_raw(fd.as_raw_fd()) },
         }
         // for 'len' we only read up to len bytes, so inc the ase it's not a directory, we intentionally omit the last slash by truncation.
+    }
+
+
+    #[inline]
+    #[must_use]
+    #[rustfmt::skip]
+    // just keeps code clean
+    fn _dirent_statcall(&self,drnt: &Unique<dirent64>) -> FileType {
+        // NOFOLLOW to keep readdir semantic
+        stat_syscall!(fstatat,self.as_fd(),drnt.d_name(),AT_SYMLINK_NOFOLLOW,FileType::Unknown)
+    }
+
+    #[must_use]
+    #[inline]
+    /// Returns the [`FileType`] of the given `dirent64`, falling back to a `stat` syscall
+    /// when `d_type` is unavailable or reports `DT_UNKNOWN`.
+    /// # Safety
+    /// The pointer must be valid and not invalidated by another `readdir`/`getdents(64)` call
+    pub unsafe fn get_filetype(&self, drnt: &Unique<dirent64>) -> FileType {
+        #[cfg(not(has_d_type))]
+        {
+            self._dirent_statcall(drnt)
+        }
+        #[cfg(has_d_type)]
+        {
+            // SAFETY: valid to access
+            match FileType::from_dtype(unsafe { drnt.d_type() }) {
+                FileType::Unknown => self._dirent_statcall(drnt),
+                known => known,
+            }
+        }
     }
 
     #[inline(never)]
@@ -185,22 +216,12 @@ impl Metadata<'_> {
     */
     #[inline]
     pub fn construct_direntry(&mut self, drnt: &Unique<dirent64>) -> DirEntry {
-        // Only fall back to an `fstatat` when the filesystem doesn't supply `d_type`
-        // (skipping the syscall is a massive perf win).
-        #[cfg(has_d_type)]
-        // SAFETY: we just obtained this pointer and it hasn't been invalidated by advancing the stream
-        let file_type = match FileType::from_dtype(unsafe { drnt.d_type() }) {
-            FileType::Unknown => FileType::from_fd_dirent(self, drnt),
-            known => known,
-        };
-        #[cfg(not(has_d_type))]
-        let file_type = FileType::from_fd_dirent(self, drnt);
-
         DirEntry {
             path: self.copy_dname(drnt).into(),
-            // SAFETY: as above
+            // SAFETY: Just obtained, safe to access memory
             inode: unsafe { drnt.d_ino() },
-            file_type,
+            // SAFETY: as above  // filetype Only fall back to an `fstatat` when the filesystem doesn't supply `d_type`  (skipping the syscall is a massive perf win).
+            file_type: unsafe { self.get_filetype(drnt) },
             depth: self.depth + 1,
             file_name_index: self.file_index,
             is_cached_traversable: Cell::new(None), // Lazy cache for traversal checks
@@ -399,8 +420,8 @@ impl<S: DirStream> DirIter<'_, S> {
     let mut entries = Vec::new();
     // `iter.fd.next_pointer()` borrows only `fd`, leaving `iter.meta` free to borrow below.
     while let Some(drnt) = iter.fd.next_pointer() {
-        // `d_name_cstr` is cheap to check and avoids allocating for "." and "..".
-        let name = unsafe { drnt.d_name_cstr() }.to_bytes();
+        // `d_name_slice` is cheap to check and avoids allocating for "." and "..".
+        let name = unsafe { drnt.d_name_slice() }; // Note: not null terminated.
         if name == b"." || name == b".." {
             continue;
         }
@@ -434,7 +455,7 @@ impl<S: DirStream> DirIter<'_, S> {
             // SAFETY: valid until S is dropped.
             meta: Metadata::new(dir, unsafe { BorrowedFd::borrow_raw(fd.as_raw_fd()) }),
             fd,
-            _marker: PhantomData,
+            _marker: PhantomData, // avoids public construction
         })
     }
 }
@@ -513,7 +534,6 @@ impl<S: DirStream> Iterator for DirIter<'_, S> {
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
         //split into disjoint mutable borrows as self.
-
         while let Some(drnt) = self.fd.next_pointer() {
             // avoids using strlen/strcmp on the pointer (avoids unnecessary non inlineable function calls)
             skip_dot_or_dot_dot_entries!(drnt, continue);

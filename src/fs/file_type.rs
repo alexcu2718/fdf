@@ -1,13 +1,10 @@
 use core::ffi::CStr;
 use libc::{
     AT_SYMLINK_FOLLOW, AT_SYMLINK_NOFOLLOW, DT_BLK, DT_CHR, DT_DIR, DT_FIFO, DT_LNK, DT_REG,
-    DT_SOCK, DT_UNKNOWN, S_IFMT, fstatat, mode_t,
+    DT_SOCK, DT_UNKNOWN, S_IFMT, fstatat, mode_t, stat,
 };
 use std::{
-    os::{
-        fd::{AsRawFd as _, BorrowedFd},
-        unix::fs::FileTypeExt as _,
-    },
+    os::{fd::AsRawFd, unix::fs::FileTypeExt as _},
     path::Path,
 };
 
@@ -120,14 +117,9 @@ impl FileType {
         */
     #[inline]
     #[must_use]
-    pub fn from_fd_no_follow(fd: BorrowedFd, filename: &CStr) -> Self {
-        stat_syscall!(
-            fstatat,
-            fd.as_raw_fd(),
-            filename.as_ptr(),
-            AT_SYMLINK_NOFOLLOW,
-            DTYPE
-        )
+    #[rustfmt::skip]
+    pub fn from_fd_no_follow<T: AsRawFd>(fd: &T, filename: &CStr) -> Self {
+        stat_syscall!(fstatat, fd, filename.as_ptr(), AT_SYMLINK_NOFOLLOW, Self::Unknown)
     }
 
     /**
@@ -152,14 +144,9 @@ impl FileType {
     */
     #[inline]
     #[must_use]
-    pub fn from_fd_follow(fd: BorrowedFd, filename: &CStr) -> Self {
-        stat_syscall!(
-            fstatat,
-            fd.as_raw_fd(),
-            filename.as_ptr(),
-            AT_SYMLINK_FOLLOW,
-            DTYPE
-        )
+    #[rustfmt::skip]
+    pub fn from_fd_follow<T: AsRawFd>(fd: &T, filename: &CStr) -> Self {
+        stat_syscall!(fstatat, fd, filename.as_ptr(), AT_SYMLINK_FOLLOW, Self::Unknown)
     }
 
     /// Returns true if this represents a directory  (cost free check)
@@ -283,7 +270,7 @@ impl FileType {
     */
     #[must_use]
     #[inline]
-    pub const fn from_stat(stat: &libc::stat) -> Self {
+    pub const fn from_stat(stat: &stat) -> Self {
         Self::from_mode(stat.st_mode)
     }
 }
@@ -304,10 +291,10 @@ impl core::fmt::Display for FileType {
     }
 }
 
-impl From<&libc::stat> for FileType {
+impl From<&stat> for FileType {
     /// Converts a borrowed `libc::stat` to a `FileType`
     #[inline]
-    fn from(stat: &libc::stat) -> Self {
+    fn from(stat: &stat) -> Self {
         Self::from_stat(stat)
     }
 }

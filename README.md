@@ -164,7 +164,7 @@ This is demonstrated here,
 
 - **getdents64/getdents: Optimised the Linux/Android-specific/OpenBSD/NetBSD/Illumos/Solaris directory reading by significantly reducing the number of stat/statx/fstatat system calls**
 
-- **Reverse engineered MacOS syscalls(`__getdirentries64`) to exploit early EOF and no unnecessary stat/pthread_mutex calls at [link here](./src/fs/iter.rs#460) and [this link for syscall implementation](./src/util/utils.rs#85)
+- **Reverse engineered MacOS syscalls(`__getdirentries64`) to exploit early EOF and no unnecessary stat/pthread_mutex calls at [link here](./src/fs/owned_dir.rs#265) and [this link for syscall implementation](./src/util/utils.rs#85)
   (Also works on FreeBSD)**
 
 - **A custom written crossbeam workstealing parallel traversal algorithm**

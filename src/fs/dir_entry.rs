@@ -78,22 +78,24 @@ fn main() -> Result<(), Box<dyn Error>> {
 
 */
 
-use crate::DirEntryError;
-use crate::fs::AT_EACCESS;
-use crate::fs::{FileType, ReadDir, types::Result};
+use crate::fs::{self, AT_EACCESS, DirStream as _, FileType, ReadDir, Result};
+use crate::{DirEntryError, util};
 use chrono::{DateTime, Utc};
 use core::cell::Cell;
 use core::ffi::{CStr, c_char, c_int};
 use core::fmt;
-use libc::{AT_FDCWD, X_OK};
 #[allow(unused)]
 use libc::{
-    AT_SYMLINK_NOFOLLOW, F_OK, O_CLOEXEC, O_DIRECTORY, O_NONBLOCK, O_RDONLY, R_OK, W_OK, access,
-    faccessat, fstatat, lstat, stat,
+    AT_FDCWD, AT_SYMLINK_NOFOLLOW, F_OK, O_CLOEXEC, O_DIRECTORY, O_NONBLOCK, O_RDONLY, R_OK, W_OK,
+    X_OK, access, faccessat, fstatat, lstat, stat,
 };
 #[allow(unused)]
-use std::os::fd::{AsFd as _, AsRawFd as _, BorrowedFd, FromRawFd as _, OwnedFd};
-use std::{ffi::OsStr, os::unix::ffi::OsStrExt as _, path::Path};
+use std::os::fd::{AsFd as _, AsRawFd, FromRawFd as _, OwnedFd};
+use std::{
+    ffi::{CString, OsStr},
+    os::unix::ffi::OsStrExt as _,
+    path::Path,
+};
 
 //TODO, test #[align(64)] to check for presence of false sharing/perf improvements
 // If so, add extra relevant metadata to the struct...
@@ -240,6 +242,13 @@ impl PartialEq<[u8]> for DirEntry {
     }
 }
 
+impl<const N: usize> PartialEq<[u8; N]> for DirEntry {
+    #[inline]
+    fn eq(&self, other: &[u8; N]) -> bool {
+        self.as_bytes() == other
+    }
+}
+
 impl PartialEq<OsStr> for DirEntry {
     #[inline]
     fn eq(&self, other: &OsStr) -> bool {
@@ -317,7 +326,7 @@ impl DirEntry {
     }
 
     #[inline]
-    pub(crate) fn is_executable_at(&self, opt_fd: Option<BorrowedFd>) -> bool {
+    pub(crate) fn is_executable_at<T: AsRawFd>(&self, opt_fd: Option<&T>) -> bool {
         // X_OK is the execute permission, requires access call
         // SAFETY: All pointers are valid C strings from DirEntry internals.
         self.is_regular_file()
@@ -389,13 +398,13 @@ impl DirEntry {
         // We can't just 'retry' certain files, ie ones in /proc
 
         // SAFETY: the pointer is null terminated
-        #[cfg(not(target_os = "macos"))]
+        #[cfg(not(all(target_os = "macos", target_pointer_width = "64")))]
         let fd = unsafe { libc::open(self.as_ptr(), FLAGS) };
-        #[cfg(target_os = "macos")]
+        #[cfg(all(target_os = "macos", target_pointer_width = "64"))]
         // SAFETY: as above.
-        let fd = unsafe { crate::util::openat_nocancel(libc::AT_FDCWD, self.as_ptr(), FLAGS) };
+        let fd = unsafe { util::openat_nocancel(libc::AT_FDCWD, self.as_ptr(), FLAGS) };
         if fd < 0 {
-            return_os_error!()
+            return Err(os_error!().into());
         }
         // SAFETY: Checked for negative ret values
         Ok(unsafe { OwnedFd::from_raw_fd(fd) })
@@ -406,7 +415,7 @@ impl DirEntry {
     /// Uses `openat(2)/openat_nocancel` to avoid a full path resolution — the kernel resolves the name
     /// relative to `parent_fd` directly.  The same flags as [`Self::open`] are used.
     #[inline]
-    pub(crate) fn open_at(parent_fd: BorrowedFd, child_name: &CStr) -> Result<OwnedFd> {
+    pub(crate) fn open_at<T: AsRawFd>(parent_fd: &T, child_name: &CStr) -> Result<OwnedFd> {
         const FLAGS: c_int = O_CLOEXEC | O_DIRECTORY | O_NONBLOCK | O_RDONLY;
 
         let rawfd = parent_fd.as_raw_fd();
@@ -415,27 +424,27 @@ impl DirEntry {
         let fd = unsafe { libc::openat(rawfd, child_name.as_ptr(), FLAGS) };
         #[cfg(all(target_os = "macos", target_pointer_width = "64"))]
         // SAFETY: as above
-        let fd = unsafe { crate::util::openat_nocancel(rawfd, child_name.as_ptr(), FLAGS) };
+        let fd = unsafe { util::openat_nocancel(rawfd, child_name.as_ptr(), FLAGS) };
         if fd < 0 {
-            return_os_error!()
+            return Err(os_error!().into());
         }
         // SAFETY: checked for negative ret values
         Ok(unsafe { OwnedFd::from_raw_fd(fd) })
     }
 
-    /// Returns a [`ReadDir`] iterator backed by a pre-opened fd, avoiding a second `open()` call.
-    #[inline]
-    #[allow(unused)] // for esoteric platforms
-    pub(crate) fn readdir_from_fd(&self, fd: OwnedFd) -> Result<ReadDir> {
-        ReadDir::from_fd(fd, self)
-    }
+    // /// Returns a [`ReadDir`] iterator backed by a pre-opened fd, avoiding a second `open()` call.
+    // #[inline]
+    // //#[allow(unused)] // for esoteric platforms
+    // pub(crate) fn readdir_from_fd(&self, fd: OwnedFd) -> Result<ReadDir<'_>> {
+    //     ReadDir::from_fd(fd, self)
+    // }
 
-    /// Returns a [`GetDents`] iterator backed by a pre-opened fd, avoiding a second `open()` call.
-    #[inline]
-    #[cfg(has_faster_readdir)]
-    pub(crate) fn getdents_from_fd(&self, fd: OwnedFd) -> crate::fs::GetDents {
-        crate::fs::GetDents::from_fd(fd, self)
-    }
+    // /// Returns a [`GetDents`] iterator backed by a pre-opened fd, avoiding a second `open()` call.
+    // #[inline]
+    // #[cfg(has_faster_readdir)]
+    // pub(crate) fn getdents_from_fd(&self, fd: OwnedFd) -> Result<crate::fs::GetDents<'_>> {
+    //     crate::fs::GetDents::from_fd(fd, self)
+    // }
 
     // Converts to a lossy string for ease of use
     #[inline]
@@ -563,11 +572,7 @@ impl DirEntry {
 
     #[inline]
     #[must_use]
-    // THIS HACK HERE IS SO UGLY IM SO SORRY
-    // BASICALLY IF non getdents supported then from_fd for `ReadDir` can fail because it relies on fdopendir
-    // fdopendir can fail due to bad alloc and some other weird edge cases
-    // As this is an ugly implementation detail, may refactor this to be a bit nicer.
-    pub(crate) fn is_empty_at(&self, opt_fd: Option<BorrowedFd>) -> bool {
+    pub(crate) fn is_empty_at<T: AsRawFd>(&self, opt_fd: Option<&T>) -> bool {
         match self.file_type() {
             FileType::RegularFile => opt_fd.map_or_else(
                 || self.file_size().is_ok_and(|size| size == 0),
@@ -581,10 +586,7 @@ impl DirEntry {
                 || self.is_empty(),
                 |parent_fd| {
                     Self::open_at(parent_fd, self.file_name_cstr())
-                        .map(|dir_fd| read_direntries_from_fd!(self, dir_fd))
-                        .is_ok_and(|result| {
-                            result.is_ok_and(|mut entries| entries.next().is_none())
-                        })
+                        .is_ok_and(Self::is_empty_from_fd)
                 },
             ),
 
@@ -592,94 +594,42 @@ impl DirEntry {
         }
     }
 
+    /// Checks a directory fd for emptiness, consuming it. Returns false if a stream can't be created.
+    #[inline]
+    fn is_empty_from_fd(fd: OwnedFd) -> bool {
+        #[cfg(has_faster_readdir)]
+        {
+            // Use a smaller buffer than needed in getdents(etc), we don't need to request massive amounts
+            fs::OwnedFdDir::<1024>::new(fd).is_empty()
+        }
+        #[cfg(not(has_faster_readdir))]
+        {
+            fs::OwnedDir::try_from(fd).is_ok_and(|mut dir| dir.is_empty())
+        }
+    }
+
     #[inline]
     #[must_use]
     #[cfg(not(has_faster_readdir))]
     pub(crate) fn is_empty_posix(&self) -> bool {
-        //avoid a heapalloc
-        use crate::readdir64;
-        use libc::closedir;
-
         debug_assert!(
             self.is_dir(),
             "checking the only entries to this are directories"
         );
 
-        // SAFETY: guaranteed null terminated path
-        let dir = unsafe { libc::opendir(self.as_ptr()) };
-
-        if dir.is_null() {
-            return false;
-        }
-
-        // SAFETY: dir valid to read
-        let result = unsafe {
-            readdir64(dir); // Skip "."
-            readdir64(dir); // Skip ".."
-            readdir64(dir).is_null()
-        };
-        // SAFETY: closing a valid directory
-        unsafe { closedir(dir) };
-        result
+        self.open().is_ok_and(Self::is_empty_from_fd)
     }
 
     #[inline]
     #[cfg(has_faster_readdir)]
-    /// Specialisation for empty checks on linux/android/netbsd/etc (avoid a heap alloc)
+    /// Specialisation for empty checks on linux/android/netbsd/etc (no heap alloc)
     pub(crate) fn is_empty_getdents(&self) -> bool {
-        use crate::fs::AlignedBuffer;
-        const BUF_SIZE: usize = 512; //pretty arbitrary.
-        const DENT_SIZE: usize = core::mem::offset_of!(crate::dirent64, d_name).next_multiple_of(8);
-        // ALWAYS THE LAST ELEMENT, FIND MIN STRUCT SIZE.
-        const { assert!(DENT_SIZE >= 16 && DENT_SIZE <= 32, "showing below works") };
-        // On Linux it's 24, on solaris it's 24/32
-        // so either way, 2*32=64>= 2*24 or 2*32, just a better catch all
-        //on openbsd it's 16, ugh, TODO think
-        #[cfg(target_pointer_width = "32")]
-        compile_error!("the below code is broke");
-        // These were hand derived, it was painful.
-        const MINIMUM_DIRENT_SIZE: isize = if cfg!(any(
-            target_os = "solaris",
-            target_os = "illumos",
-            target_os = "macos",
-            target_os = "freebsd",
-            target_os = "netbsd",
-            target_os = "openbsd"
-        )) {
-            32
-        } else {
-            DENT_SIZE.cast_signed()
-        };
-
         debug_assert!(
             self.is_dir() || self.is_symlink(),
             " Only expect dirs/symlinks to pass through this private func"
         );
-        if let Ok(fd) = self.open() {
-            let mut syscall_buffer: AlignedBuffer<u8, BUF_SIZE> = AlignedBuffer::new();
 
-            #[cfg(any(
-                target_os = "linux",
-                target_os = "android",
-                target_os = "openbsd",
-                target_os = "netbsd",
-                target_os = "illumos",
-                target_os = "solaris",
-            ))]
-            let sys_ret_val = syscall_buffer.getdents(fd.as_fd());
-            #[cfg(any(target_os = "freebsd", target_os = "macos"))]
-            let sys_ret_val = {
-                let mut basep: libc::off_t = 0;
-
-                // SAFETY: safe to call
-                unsafe { syscall_buffer.getdirentries64(fd.as_fd(), &mut basep) }
-            };
-
-            // if empty, then only 2 entries expected, . and .., this means only 64 or below (or neg if errors, who cares.)
-            return sys_ret_val <= 2 * MINIMUM_DIRENT_SIZE;
-            // dirfd now gets dropped because it's an `OwnedFd` which has RAII
-        }
-        false //return false is open fails
+        self.open().is_ok_and(Self::is_empty_from_fd)
     }
 
     /**
@@ -782,7 +732,7 @@ impl DirEntry {
 
     ```
     */
-    #[inline]
+    #[inline(never)]
     pub const fn file_name_cstr(&self) -> &CStr {
         let len = self.len() + 1 - self.file_name_index; // add 1 to include the null terminator
 
@@ -908,7 +858,7 @@ impl DirEntry {
         let ptr = unsafe { libc::realpath(self.as_ptr(), core::ptr::null_mut()) };
 
         if ptr.is_null() {
-            return_os_error!()
+            return Err(os_error!().into());
         }
 
         // SAFETY: ptr is valid and points to a null-terminated C string
@@ -925,9 +875,7 @@ impl DirEntry {
 
     /**
     Converts a directory entry to a full, canonical path, resolving all symlinks
-
-    This is a **costly** operation as it involves a system call (`realpath`).
-    If the filetype is a symlink, it invokes a stat call to find the realtype, otherwise stat is not called.
+    stat call to find the realtype, otherwise stat is not called.
 
     # Errors
 
@@ -1111,21 +1059,20 @@ impl DirEntry {
     Returns `DirEntryError::IOError` if the stat operation fails
     */
     #[inline]
-    pub fn get_lstatat(&self, fd: BorrowedFd) -> Result<stat> {
-        const FLAG: c_int = AT_SYMLINK_NOFOLLOW;
-        stat_syscall!(fstatat, fd.as_raw_fd(), self.file_name_ptr(), FLAG)
+    pub fn get_lstatat<T: AsRawFd>(&self, fd: &T) -> Result<stat> {
+        stat_syscall!(fstatat, fd, self.file_name_ptr(), AT_SYMLINK_NOFOLLOW)
     }
 
     #[inline]
     /// stupid internal helper with few use cases.
     fn _file_name_index(path: &[u8]) -> usize {
         // the entries going into this are filepaths, therefore they must have length 1
-        if crate::util::unlikely(path.len() == 1) {
+        if util::unlikely(path.len() == 1) {
             return 0;
         }
         debug_assert!(!path.is_empty(), "should never be empty");
         debug_assert!(!path.ends_with(b"/"), "file path ends with a slash!"); //debug asserts for development
-        crate::util::memrchr(b'/', path).map_or(1, |pos| pos + 1)
+        util::memrchr(b'/', path).map_or(1, |pos| pos + 1)
     }
 
     // #[inline]
@@ -1218,8 +1165,8 @@ impl DirEntry {
 
     */
     #[inline]
-    pub fn get_statat(&self, fd: BorrowedFd) -> Result<stat> {
-        stat_syscall!(fstatat, fd.as_raw_fd(), self.file_name_ptr(), 0)
+    pub fn get_statat<T: AsRawFd>(&self, fd: &T) -> Result<stat> {
+        stat_syscall!(fstatat, fd, self.file_name_ptr(), 0)
     }
 
     /// Cost free conversion to bytes (because it is already is bytes)
@@ -1331,7 +1278,7 @@ impl DirEntry {
     }
 
     #[inline]
-    pub(crate) fn check_symlink_traversibility_at(&self, opt_fd: Option<BorrowedFd>) -> bool {
+    pub(crate) fn check_symlink_traversibility_at<T: AsRawFd>(&self, opt_fd: Option<&T>) -> bool {
         debug_assert!(
             self.file_type().is_symlink(),
             "we only expect symlinks to use this function(hence private)"
@@ -1433,54 +1380,6 @@ impl DirEntry {
     }
 
     /**
-    Returns the directory name of the file (as bytes)
-    ```
-    use fdf::fs::DirEntry;
-    use std::fs::File;
-    use std::io::Write;
-
-    // Test 1: Regular file path with directory structure
-    let tmp = std::env::temp_dir().join("test_dir/file.txt");
-    if let Some(parent) = tmp.parent() {
-       std::fs::create_dir_all(parent).unwrap();
-       }
-       File::create(&tmp).unwrap();
-
-       let entry = DirEntry::new(&tmp).unwrap();
-       assert_eq!(entry.dirname(), b"test_dir");
-
-       std::fs::remove_file(&tmp).unwrap();
-       std::fs::remove_dir_all(tmp.parent().unwrap()).unwrap();
-
-
-       let root_dir=DirEntry::new("/");
-       assert!(root_dir.is_err() || root_dir.is_ok_and(|x| x.dirname()==b"/"));
-
-       ```
-       */
-    #[inline]
-    #[must_use]
-    pub fn dirname(&self) -> &[u8] {
-        debug_assert!(
-            self.file_name_index() <= self.len(),
-            "Indexing should always be within bounds"
-        );
-
-        if self == b"/".as_ref() {
-            return b"/";
-        }
-
-        // SAFETY: the index is below the length of the path trivially
-        unsafe {
-            self //this is why we store the baseline, to check this and is hidden as above, its very useful and cheap
-                .get_unchecked(..self.file_name_index().saturating_sub(1))
-                .rsplit(|&b| b == b'/')
-                .next()
-                .unwrap_or(self.as_bytes())
-        }
-    }
-
-    /**
       Extracts the extension of the file name, if any.
 
      The extension is defined as the substring after the last dot (`.`) character
@@ -1511,7 +1410,7 @@ impl DirEntry {
         let len = filename.len();
 
         // Any extension needs to be at least len 3  EG: "a.a".
-        if crate::util::unlikely(len < 3) {
+        if util::unlikely(len < 3) {
             return None;
         }
 
@@ -1521,7 +1420,7 @@ impl DirEntry {
          the final byte, so "foo." does not count
         */
 
-        crate::util::memrchr(b'.', &filename[1..len - 1]).map(|pos| {
+        util::memrchr(b'.', &filename[1..len - 1]).map(|pos| {
             //bounds elided
             // `pos` is relative to filename[1..], so the actual dot is
             // at pos + 1, and the extension starts at pos + 2.
@@ -1596,11 +1495,11 @@ impl DirEntry {
             path_ref = stripped;
         }
 
-        let cstr = std::ffi::CString::new(path_ref).map_err(DirEntryError::from)?;
+        let cstr = CString::new(path_ref)?;
 
         let file_name_index = Self::_file_name_index(path_ref);
         // extract information from successful stat call
-        let get_stat: stat = stat_syscall!(lstat, cstr.as_ptr()).map_err(DirEntryError::IOError)?;
+        let get_stat: stat = stat_syscall!(lstat, cstr.as_ptr())?;
         let file_type = FileType::from(&get_stat);
         let inode = access_stat!(get_stat, st_ino);
         Ok(Self {
@@ -1665,7 +1564,7 @@ impl DirEntry {
         clippy::cast_possible_truncation,
         reason = "needs to be in u32 for chrono"
     )]
-    pub(crate) fn modified_time_at(&self, opt_fd: Option<BorrowedFd>) -> Result<DateTime<Utc>> {
+    pub(crate) fn modified_time_at<T: AsRawFd>(&self, opt_fd: Option<&T>) -> Result<DateTime<Utc>> {
         let statted = opt_fd.map_or_else(|| self.get_lstat(), |fd| self.get_lstatat(fd))?;
 
         DateTime::from_timestamp(
@@ -1703,19 +1602,17 @@ impl DirEntry {
     }
 
     /**
-     Returns an iterator over directory entries using the `readdir` API.
+     Returns a [`ReadDir`] iterator over directory entries using the libc `readdir` API.
 
-     This provides a higher-level, more portable interface for directory iteration
-     compared to `getdents`. Suitable for most use cases where maximum performance
-     isn't critical.
+     This is a higher-level, more portable interface for directory iteration compared to
+     [`Self::getdents`] — suitable for most use cases where maximum performance isn't critical.
 
      # Errors
-
      Returns `Err` if:
-     - The entry is not a directory
-     - Permission restrictions prevent reading the directory
-     - The directory has been removed or become inaccessible
-     - Any other system error occurs during directory opening/reading
+     - the entry is not a directory,
+     - permission restrictions prevent reading the directory,
+     - the directory has been removed or become inaccessible, or
+     - any other system error occurs during directory opening/reading.
 
      # Examples
 
@@ -1750,41 +1647,40 @@ impl DirEntry {
     ```
     */
     #[inline]
-    pub fn readdir(&self) -> Result<ReadDir> {
+    pub fn readdir(&self) -> Result<ReadDir<'_>> {
         ReadDir::new(self)
     }
 
     //TODO add dragonflybsd
     /**
-    Low-level directory iterator backed by `getdents` or `getdirentries`,
-    depending on the target platform.
+    Returns a [`GetDents`](fs::GetDents) iterator: a low-level, high-throughput directory
+    iterator backed by `getdents` or `getdirentries`, depending on the target platform.
 
-    This method exposes the crate's high-throughput kernel-backed directory
-    iteration path. On Linux, Android, and several other Unix targets it uses
-    `getdents`, while macOS and FreeBSD use `getdirentries`.
+    This method exposes the crate's high-throughput kernel-backed directory iteration path. On
+    Linux, Android, and several other Unix targets it uses `getdents`, while macOS and FreeBSD
+    use `getdirentries`.
 
-    Entries are read in batches directly into an internal buffer, which reduces
-    libc overhead compared with `readdir`. It also avoids implicit per-entry
-    `stat` calls and only falls back to metadata lookups when the filesystem
-    does not report a usable entry type.
+    Entries are read in batches directly into an internal buffer, which reduces libc overhead
+    compared with [`Self::readdir`]. It also avoids implicit per-entry `stat` calls (see
+    [`Metadata::construct_direntry`](fs::Metadata::construct_direntry)) and only falls back to
+    metadata lookups when the filesystem does not report a usable entry type.
 
-    On macOS, the iterator also uses the EOF sentinel trick to avoid an extra
-    syscall when determining that the directory stream has been exhausted.
+    On macOS, the iterator also uses the EOF sentinel trick to avoid an extra syscall when
+    determining that the directory stream has been exhausted.
 
     # Platform
     - Linux, Android, OpenBSD, NetBSD, illumos, Solaris, macOS, and FreeBSD
     - `DragonFlyBSD` is not wired up yet
 
     # Errors
-    Returns `Err` when the directory cannot be opened or read, when the
-    target is not a directory, or when permissions prevent iteration.
+    Returns `Err` when the directory cannot be opened or read, when the target is not a
+    directory, or when permissions prevent iteration.
 
-
-    For examples, see the documentation on `readdir`.
+    For examples, see the documentation on [`Self::readdir`].
     */
     #[inline]
     #[cfg(has_faster_readdir)]
-    pub fn getdents(&self) -> Result<crate::fs::GetDents> {
-        crate::fs::GetDents::new(self)
+    pub fn getdents(&self) -> Result<fs::GetDents<'_>> {
+        fs::GetDents::new(self)
     }
 }

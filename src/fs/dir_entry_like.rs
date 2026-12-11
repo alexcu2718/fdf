@@ -60,7 +60,7 @@ pub trait DirEntryLike: sealed::Sealed {
             return cached;
         }
 
-        let stat_result = opt_fd.map_or_else(|| self.get_stat(), |fd| self.get_statat(fd));
+        let stat_result = opt_fd.map_or_else(|| self.get_stat(), |fd| self.get_statat(&fd));
         let is_traversible = stat_result.is_ok_and(|entry| FileType::from(&entry).is_dir());
 
         cache.set(Some(is_traversible));
@@ -521,26 +521,6 @@ pub trait DirEntryLike: sealed::Sealed {
     }
 
     /**
-    Gets file metadata using lstatat for a file relative to a directory file descriptor.
-
-    This function uses `fstatat` with `AT_SYMLINK_NOFOLLOW` to get metadata without
-    following symbolic links, similar to `lstat` but relative to a directory fd.
-
-    # Arguments
-    `fd` - Directory file descriptor to use as the base for relative path resolution
-
-    # Returns
-    A `stat` structure containing file metadata on success.
-
-    # Errors
-    Returns `DirEntryError::IOError` if the stat operation fails
-    */
-    #[inline]
-    fn get_lstatat<T: AsRawFd>(&self, fd: &T) -> fs::Result<stat> {
-        stat_syscall!(fstatat, fd, self.file_name_ptr(), AT_SYMLINK_NOFOLLOW)
-    }
-
-    /**
     Returns the underlying bytes as a UTF-8 string slice if valid.
     # Errors
     Returns `Err` if the bytes are not valid UTF-8.
@@ -794,8 +774,28 @@ pub trait DirEntryLike: sealed::Sealed {
 
     */
     #[inline]
-    fn get_statat(&self, fd: BorrowedFd<'_>) -> fs::Result<stat> {
+    fn get_statat<T: AsRawFd>(&self, fd: &T) -> fs::Result<stat> {
         stat_syscall!(fstatat, fd, self.file_name_ptr(), 0)
+    }
+
+    /**
+    Gets file metadata using lstatat for a file relative to a directory file descriptor.
+
+    This function uses `fstatat` with `AT_SYMLINK_NOFOLLOW` to get metadata without
+    following symbolic links, similar to `lstat` but relative to a directory fd.
+
+    # Arguments
+    `fd` - Directory file descriptor to use as the base for relative path resolution
+
+    # Returns
+    A `stat` structure containing file metadata on success.
+
+    # Errors
+    Returns `DirEntryError::IOError` if the stat operation fails
+    */
+    #[inline]
+    fn get_lstatat<T: AsRawFd>(&self, fd: &T) -> fs::Result<stat> {
+        stat_syscall!(fstatat, fd, self.file_name_ptr(), AT_SYMLINK_NOFOLLOW)
     }
 
     /**

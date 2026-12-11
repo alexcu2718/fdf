@@ -397,7 +397,7 @@ impl SearchConfig {
                         })
                 },
                 |fd| {
-                    entry.get_statat(fd.as_fd()).is_ok_and(|statted| {
+                    entry.get_statat(fd).is_ok_and(|statted| {
                         FileType::from_stat(&statted).is_regular_file()
                             && filter_size.is_within_size(statted.st_size as _)
                     })

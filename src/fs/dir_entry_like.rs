@@ -3,6 +3,7 @@ use crate::{DirEntryError, util};
 use chrono::{DateTime, Utc};
 use core::cell::Cell;
 use core::ffi::{CStr, c_char};
+use core::mem::MaybeUninit;
 use core::slice;
 use libc::{
     AT_FDCWD, AT_SYMLINK_NOFOLLOW, F_OK, R_OK, W_OK, X_OK, access, faccessat, free, fstatat, lstat,
@@ -301,6 +302,53 @@ pub trait DirEntryLike: sealed::Sealed {
     }
 
     /**
+    Like [`Self::getdents`], but reuses `storage` for the bookmarked base-path buffer instead
+    of allocating a new one.
+
+    `storage` is typically the [`Vec<MaybeUninit<u8>>`] reclaimed via
+    [`DirIter::to_raw_storage`](fs::DirIter::to_raw_storage) from a previous, now-exhausted
+    iterator. This is useful when iterating many sibling or child directories in sequence
+    (e.g. during a recursive walk): instead of allocating a fresh buffer for every directory,
+    the one freed by the last directory is passed straight to the next.
+
+    # Errors
+    Returns `Err` under the same conditions as [`Self::getdents`].
+
+    # Examples
+
+    ```
+    use fdf::fs::{DirEntry, DirEntryLike as _};
+    use std::fs::{self, File};
+
+    let temp_dir = std::env::temp_dir().join("test_getdents_with_storage");
+    fs::create_dir(&temp_dir).unwrap();
+    File::create(temp_dir.join("file1.txt")).unwrap();
+    let subdir = temp_dir.join("subdir");
+    fs::create_dir(&subdir).unwrap();
+
+    let dir = DirEntry::new(&temp_dir).unwrap();
+    let subdir_entry = DirEntry::new(&subdir).unwrap();
+
+    let mut iter = dir.getdents().unwrap();
+    assert!(iter.next().is_some());
+    let storage = iter.to_raw_storage();
+
+    // Reuse the reclaimed buffer for the next directory instead of reallocating.
+    let mut next_iter = subdir_entry.getdents_with_storage(storage).unwrap();
+    assert!(next_iter.next().is_none()); // `subdir` is empty
+    fs::remove_dir_all(&temp_dir).unwrap();
+    ```
+    */
+    #[inline]
+    #[cfg(has_faster_readdir)]
+    fn getdents_with_storage(&self, storage: Vec<MaybeUninit<u8>>) -> Result<fs::GetDents<'_>>
+    where
+        Self: Sized,
+    {
+        fs::GetDents::new_with_storage(self, storage)
+    }
+
+    /**
      Returns a [`ReadDir`] iterator over directory entries using the libc `readdir` API.
 
      This is a higher-level, more portable interface for directory iteration compared to
@@ -351,6 +399,52 @@ pub trait DirEntryLike: sealed::Sealed {
         Self: Sized,
     {
         ReadDir::new(self)
+    }
+
+    /**
+    Like [`Self::readdir`], but reuses `storage` for the bookmarked base-path buffer instead
+    of allocating a new one.
+
+    `storage` is typically the [`Vec<MaybeUninit<u8>>`] reclaimed via
+    [`DirIter::to_raw_storage`](fs::DirIter::to_raw_storage) from a previous, now-exhausted
+    iterator. This is useful when iterating many sibling or child directories in sequence
+    (e.g. during a recursive walk): instead of allocating a fresh buffer for every directory,
+    the one freed by the last directory is passed straight to the next.
+
+    # Errors
+    Returns `Err` under the same conditions as [`Self::readdir`].
+
+    # Examples
+
+    ```
+    use fdf::fs::{DirEntry, DirEntryLike as _};
+    use std::fs::{self, File};
+
+    let temp_dir = std::env::temp_dir().join("test_readdir_with_storage");
+    fs::create_dir(&temp_dir).unwrap();
+    File::create(temp_dir.join("file1.txt")).unwrap();
+    let subdir = temp_dir.join("subdir");
+    fs::create_dir(&subdir).unwrap();
+
+    let dir = DirEntry::new(&temp_dir).unwrap();
+    let subdir_entry = DirEntry::new(&subdir).unwrap();
+
+    let mut iter = dir.readdir().unwrap();
+    assert!(iter.next().is_some());
+    let storage = iter.to_raw_storage();
+
+    // Reuse the reclaimed buffer for the next directory instead of reallocating.
+    let mut next_iter = subdir_entry.readdir_with_storage(storage).unwrap();
+    assert!(next_iter.next().is_none()); // `subdir` is empty
+    fs::remove_dir_all(&temp_dir).unwrap();
+    ```
+    */
+    #[inline]
+    fn readdir_with_storage(&self, storage: Vec<MaybeUninit<u8>>) -> Result<ReadDir<'_>>
+    where
+        Self: Sized,
+    {
+        ReadDir::new_with_storage(self, storage)
     }
 
     /// Resolves the entry's path with `realpath(3)` and passes the resulting

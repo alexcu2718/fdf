@@ -65,6 +65,25 @@ macro_rules! read_direntries {
     }};
 }
 
+/*
+ Like `read_direntries!`, but reuses a previously reclaimed path buffer (see
+ `DirIter::to_raw_storage`) instead of allocating a fresh one, picking the same syscall per
+ target OS.
+*/
+macro_rules! read_direntries_with_storage {
+    ($dir:expr, $storage:expr) => {{
+        #[cfg(has_faster_readdir)]
+        {
+            $dir.getdents_with_storage($storage)
+        }
+
+        #[cfg(not(has_faster_readdir))]
+        {
+            $dir.readdir_with_storage($storage)
+        }
+    }};
+}
+
 /**
 A compile time assert, mirroring `static_assert` from C++
 

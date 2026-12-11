@@ -7,6 +7,7 @@ use crate::{
 use core::{
     ffi::CStr,
     mem,
+    mem::MaybeUninit,
     num::{NonZeroU32, NonZeroUsize},
     ops::Deref,
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -361,6 +362,10 @@ impl Finder {
 
             thread::spawn(move || {
                 let mut batch_sender = BatchSender::new(sender_shared, RESULT_BATCH_LIMIT);
+                // Per-worker path-buffer slot: reclaimed from one directory via
+                // `DirIter::to_raw_storage` and reused for the next, so the allocation is
+                // amortised across every directory this thread visits.
+                let mut dir_storage: Option<Vec<MaybeUninit<u8>>> = None;
 
                 let local_stealers: Vec<_> = stealers_pool
                     .iter()
@@ -393,7 +398,12 @@ impl Finder {
                         shutdown_flag: &shutdown_flag_shared,
                     };
 
-                    finder_shared.process_directory(work_item, &mut batch_sender, &ctx);
+                    finder_shared.process_directory(
+                        work_item,
+                        &mut batch_sender,
+                        &ctx,
+                        &mut dir_storage,
+                    );
                 }
             });
         }
@@ -671,6 +681,12 @@ impl Finder {
     This method uses a work-queue traversal with worker threads to process
     directories in parallel.
 
+    `storage` is a per-worker-thread slot holding the path buffer reclaimed (via
+    [`DirIter::to_raw_storage`](crate::fs::DirIter::to_raw_storage)) from the directory this
+    thread processed previously. When present it is handed to `read_direntries_with_storage!`
+    for this directory instead of letting a fresh buffer be allocated, and is refilled with
+    this call's own buffer before returning, so the allocation is amortised across every
+    directory a given worker thread visits rather than repeated per directory.
     */
     #[inline]
     fn process_directory(
@@ -678,6 +694,7 @@ impl Finder {
         work_item: WorkItem,
         sender: &mut BatchSender,
         ctx: &WorkerContext<'_>,
+        storage: &mut Option<Vec<MaybeUninit<u8>>>,
     ) {
         let (dir, parent_ignore_ctx): (DirEntry, _) = work_item.get_context(); // ensure types stay in right order.
         debug_assert!(dir.is_traversable(), "dev test");
@@ -696,7 +713,13 @@ impl Finder {
         // On Linux/Android/Solaris/Illumos/etc, use getdents
         // on MacOS/FreeBSD, use getdirentries(64)
         // Otherwise use readdir
-        let mut entries = match read_direntries!(dir) {
+        //
+        // Reuse the buffer reclaimed from the last directory this worker processed when one is
+        // available, instead of always allocating a fresh one.
+        let mut entries = match storage.take().map_or_else(
+            || read_direntries!(dir),
+            |buf| read_direntries_with_storage!(dir, buf),
+        ) {
             Ok(iter) => iter,
             Err(err) => {
                 // indicated with a cold annotation
@@ -720,6 +743,10 @@ impl Finder {
         // borrowed `RawDirEntry` per entry, so entries dropped by `keep_hidden`/`should_ignore_entry`
         // cost no allocation; only entries we actually enqueue or send pay for `.into()`.
 
+        // Set when the loop below needs to abort processing early (shutdown requested), so the
+        // early `return` can happen *after* the buffer is reclaimed into `storage` below.
+        let mut should_abort = false;
+
         while let Some(drnt) = entries.fd.next_pointer() {
             skip_dot_or_dot_dot_entries!(drnt, continue);
             let entry = entries.meta.construct_raw_direntry(drnt);
@@ -737,15 +764,26 @@ impl Finder {
             let owned: DirEntry = entry.into();
             if traversable {
                 if !ctx.enqueue_dir(owned, current_ignore_ctx.as_ref()) {
-                    return;
+                    should_abort = true;
+                    break;
                 }
                 continue;
             }
 
             if sender.send(owned).is_err() {
                 ctx.signal_shutdown();
-                return;
+                should_abort = true;
+                break;
             }
+        }
+
+        // Reclaim this directory's buffer for the next one this worker thread processes,
+        // regardless of how the loop above ended (`fd`/`opt_fd` are raw-fd copies, not borrows
+        // of `entries`, so this is the last use of `entries` either way).
+        *storage = Some(entries.to_raw_storage());
+
+        if should_abort {
+            return;
         }
 
         // Checking if we should send directories

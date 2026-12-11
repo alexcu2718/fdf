@@ -2,8 +2,8 @@
 use crate::{
     SearchConfigError, config,
     filters::{FileTypeFilter, SizeFilter, TimeFilter},
-    fs::{DirEntry, DirEntryLike as _},
-    walk::finder::{FileFilterFn, Finder},
+    fs::DirEntry,
+    walk::finder::Finder,
 };
 
 use core::num::{NonZeroU32, NonZeroUsize};
@@ -326,18 +326,6 @@ impl FinderBuilder {
             self.ignore_glob_patterns,
         )?;
 
-        let lambda: FileFilterFn = |rconfig, rdir, rfilter, opt_fd| {
-            {
-                // arrange the filters by order of costliness
-                rconfig.matches_extension(&rdir.file_name())
-                    && rconfig.matches_path(rdir, !rconfig.file_name_only)
-                    && rconfig.matches_type_at(rdir, opt_fd.as_ref())
-                    && rconfig.matches_size_at(rdir, opt_fd.as_ref())
-                    && rconfig.matches_time_at(rdir, opt_fd.as_ref())
-                    && rfilter.is_none_or(|func| func(rdir)) // put the custom filter last because it's almost always unlikely
-            }
-        };
-
         let inode_cache: Option<DashSet<(u64, u64)>> = self.follow_symlinks.then(DashSet::new);
 
         let errors = self
@@ -348,7 +336,6 @@ impl FinderBuilder {
             root: resolved_root,
             search_config,
             custom_filter: self.filter,
-            file_filter: lambda,
             starting_filesystem,
             inode_cache,
             errors,

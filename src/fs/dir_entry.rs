@@ -271,8 +271,6 @@ impl AsRef<Path> for DirEntry {
     }
 }
 
-// }
-
 impl fmt::Debug for DirEntry {
     #[allow(clippy::missing_inline_in_public_items)]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -293,87 +291,6 @@ impl DirEntry {
     #[inline]
     pub fn to_inner(self) -> Box<CStr> {
         self.path
-    }
-
-    /**
-    Converts a directory entry to a full, canonical path, resolving all symlinks
-    stat call to find the realtype, otherwise stat is not called.
-
-    # Errors
-
-    Returns an `Err`
-
-    It can be one of the following,
-    `FileType::AccessDenied`, (EACCESS)
-    `FileType::TooManySymbolicLinks`, ( ELOOP)
-    `FileType::InvalidPath` (ENOENT)
-    (There may be more, this documentation is not complete) TODO!
-
-
-
-    # Examples
-    these tests are broken on macos because of funky stuff  with mac's privacy/security settings.
-    ```no_run
-
-    use fdf::fs::{DirEntry, DirEntryLike as _};
-    use std::path::Path;
-    use std::fs;
-    use std::sync::Arc;
-    use std::os::unix::ffi::OsStrExt as _;
-    use std::os::unix::fs::symlink;
-    let temp_dir = std::env::temp_dir();
-    let target_path = temp_dir.join("target_file_full_path.txt");
-    fs::File::create(&target_path).unwrap();
-    let symlink_path = temp_dir.join("link_to_target_full_path.txt");
-    symlink(&target_path, &symlink_path).unwrap();
-
-    // Create a DirEntry from the symlink path
-    let entry = DirEntry::new(&symlink_path).unwrap();
-    assert!(entry.is_symlink());
-
-    // Canonicalise the path
-    let full_entry = entry.to_full_path().unwrap();
-
-    // The full path of the canonicalised entry should match the target path.
-    assert_eq!(full_entry.as_bytes(), target_path.as_os_str().as_bytes());
-
-    fs::remove_file(&symlink_path).unwrap();
-    fs::remove_file(&target_path).unwrap();
-
-    ```
-    */
-    #[inline]
-    #[allow(clippy::cast_possible_truncation)]
-    pub fn to_full_path(&self) -> Result<Self> {
-        self.get_realpath(|full_path| {
-            let (file_type, ino) = if self.is_symlink() {
-                let statted = self.get_stat()?; // only call stat if it's a symlink, because I don't deduplicate normal files, this works well for symlinks
-                (FileType::from(&statted), access_stat!(statted, st_ino))
-            } else {
-                (self.file_type(), self.ino())
-            };
-
-            let file_name_index = Self::_file_name_index(full_path.to_bytes());
-
-            Ok(Self {
-                path: full_path.into(),
-                file_type,
-                inode: ino,
-                depth: self.depth,
-                file_name_index,
-                is_cached_traversable: Cell::new(Some(file_type.is_dir())),
-            })
-        })
-    }
-
-    /// Applies a filter condition
-    #[inline]
-    #[must_use]
-    pub fn filter<F>(&self, func: F) -> bool
-    where
-        F: Fn(&Self) -> bool,
-    {
-        func(self)
     }
 
     /**

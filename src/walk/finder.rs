@@ -23,11 +23,6 @@ use std::{
     thread,
 };
 
-/// Signature of the combined filter function applied to each directory entry,
-/// built from the configured search criteria and an optional custom filter.
-pub(crate) type FileFilterFn =
-    fn(&SearchConfig, &DirEntry, Option<fn(&DirEntry) -> bool>, Option<BorrowedFd<'_>>) -> bool;
-
 /**
 The `Finder` struct is the main entry point for the file search.
 Its methods are exposed for building the search configuration
@@ -46,8 +41,6 @@ pub struct Finder {
     pub(crate) search_config: SearchConfig,
     /// Optional custom filter function for advanced entry filtering
     pub(crate) custom_filter: Option<fn(&DirEntry) -> bool>,
-    /// Internal filter logic combining all filtering criteria
-    pub(crate) file_filter: FileFilterFn,
     /// Filesystem device ID for same-filesystem constraint (optional)
     pub(crate) starting_filesystem: Option<u64>,
     /// Cache for (device, inode) pairs to prevent duplicate traversal with symlinks
@@ -460,10 +453,25 @@ impl Finder {
         // Some efficient boolean short circuits here to avoid checking
     }
 
+    /// Applies the configured search-criteria filters (extension, path, type, size, time) to
+    /// an entry. Generic over [`DirEntryLike`] so it can run on borrowed entries before any
+    /// allocation of an owned [`DirEntry`] takes place.
+    #[inline]
+    fn matches_filters<T: DirEntryLike>(&self, dir: &T, opt_fd: Option<BorrowedFd<'_>>) -> bool {
+        // arrange the filters by order of costliness
+        self.search_config.matches_extension(&dir.file_name())
+            && self
+                .search_config
+                .matches_path(dir, !self.search_config.file_name_only)
+            && self.search_config.matches_type_at(dir, opt_fd.as_ref())
+            && self.search_config.matches_size_at(dir, opt_fd.as_ref())
+            && self.search_config.matches_time_at(dir, opt_fd.as_ref())
+    }
+
     /// Applies custom file filtering logic
     #[inline]
     fn file_filter(&self, dir: &DirEntry, opt_fd: Option<BorrowedFd>) -> bool {
-        (self.file_filter)(&self.search_config, dir, self.custom_filter, opt_fd)
+        self.matches_filters(dir, opt_fd) && self.custom_filter.is_none_or(|func| func(dir))
     }
 
     #[inline]

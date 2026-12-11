@@ -40,7 +40,7 @@ pub trait DirEntryLike: sealed::Sealed {
     fn as_cstr(&self) -> &CStr;
     fn file_type(&self) -> FileType;
     fn depth(&self) -> usize;
-
+    fn as_owned(&self) -> DirEntry;
     /// Checks if a symlink points to a traversible directory, caching the result.
     #[inline]
     fn check_symlink_traversablility(&self) -> bool {

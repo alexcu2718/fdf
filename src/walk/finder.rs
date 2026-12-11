@@ -15,6 +15,7 @@ use crossbeam_channel::{Receiver, SendError, Sender, bounded};
 use crossbeam_deque::{Injector, Steal, Stealer, Worker};
 use dashmap::DashSet;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
+use libc::{F_OK, faccessat};
 use std::os::fd::{AsRawFd as _, BorrowedFd};
 use std::{
     ffi::OsStr,
@@ -285,9 +286,9 @@ impl Finder {
     Checks if an entry should be ignored based on path matching and gitignore rules.
     */
     #[inline]
-    fn should_ignore_entry(
+    fn should_ignore_entry<T: DirEntryLike + AsRef<Path>>(
         &self,
-        entry: &DirEntry,
+        entry: &T,
         ignore_ctx: Option<&IgnoreContext>,
         traverse: bool,
     ) -> bool {
@@ -425,14 +426,14 @@ impl Finder {
 
     /// Determines if a directory should be sent through the channel
     #[inline]
-    fn should_send_dir(&self, dir: &DirEntry) -> bool {
+    fn should_send_dir<T: DirEntryLike>(&self, dir: &T) -> bool {
         dir.depth() != 0 && self.file_filter(dir, None)
         // Don't send root
     }
 
     /// Determines if a directory should be traversed and caches the result
     #[inline]
-    fn should_traverse(&self, dir: &DirEntry, opt_fd: Option<BorrowedFd>) -> bool {
+    fn should_traverse<T: DirEntryLike>(&self, dir: &T, opt_fd: Option<BorrowedFd>) -> bool {
         match (dir.file_type(), self.is_following_symlinks()) {
             // Regular directory - always traversable
             (FileType::Directory, _) => true,
@@ -446,7 +447,7 @@ impl Finder {
     }
     /// Filters out hidden files if configured to do so
     #[inline]
-    fn keep_hidden(&self, dir: &DirEntry) -> bool {
+    fn keep_hidden<T: DirEntryLike>(&self, dir: &T) -> bool {
         !self.search_config.hide_hidden || !dir.is_hidden()
         // Some efficient boolean short circuits here to avoid checking
     }
@@ -468,14 +469,15 @@ impl Finder {
 
     /// Applies custom file filtering logic
     #[inline]
-    fn file_filter(&self, dir: &DirEntry, opt_fd: Option<BorrowedFd>) -> bool {
+    fn file_filter<T: DirEntryLike>(&self, dir: &T, opt_fd: Option<BorrowedFd>) -> bool {
         self.matches_filters(dir, opt_fd)
     }
 
     #[inline]
     fn check_exists(filedes: BorrowedFd, filename: &CStr) -> bool {
         // SAFETY: null terminated
-        unsafe { libc::faccessat(filedes.as_raw_fd(), filename.as_ptr(), libc::F_OK, 0) == 0 }
+
+        unsafe { faccessat(filedes.as_raw_fd(), filename.as_ptr(), F_OK, 0) == 0 }
     }
 
     #[inline]
@@ -529,12 +531,12 @@ impl Finder {
     }
 
     #[inline]
-    fn build_ignore_context(
-        dir: &impl DirEntryLike,
+    fn build_ignore_context<T: DirEntryLike>(
+        dir: &T,
         filedes: BorrowedFd,
         mparent: Option<Arc<IgnoreContext>>,
     ) -> Option<Arc<IgnoreContext>> {
-        debug_assert!(dir.file_type().is_dir() || dir.file_type().is_symlink(), "");
+        debug_assert!(dir.is_dir() || dir.is_symlink(), "");
         let parent = mparent?;
         let repo_active = parent.repo_active || Self::has_git_dir(filedes);
 
@@ -557,7 +559,12 @@ impl Finder {
         self.search_config.depth
     }
     #[inline]
-    fn is_gitignored(&self, dir: &DirEntry, mctx: Option<&IgnoreContext>, is_dir: bool) -> bool {
+    fn is_gitignored<T: DirEntryLike + AsRef<Path>>(
+        &self,
+        dir: &T,
+        mctx: Option<&IgnoreContext>,
+        is_dir: bool,
+    ) -> bool {
         // If ctx is Some, gitignore is enabled.
         let Some(ctx) = mctx else {
             return false;
@@ -602,7 +609,7 @@ impl Finder {
     #[allow(clippy::cast_sign_loss)]
     #[allow(unfulfilled_lint_expectations)] // for systems with 32bit `st_dev`
     #[allow(unused)] // fix a bug in rust-analyzer TODO check if this can be removed. (buggy on only THIS system ffs)
-    fn directory_or_symlink_filter(&self, dir: &impl DirEntryLike) -> bool {
+    fn directory_or_symlink_filter<T: DirEntryLike>(&self, dir: &T) -> bool {
         let inode_cache = self.inode_cache.as_ref();
         let start_fs = self.starting_filesystem;
 
@@ -636,20 +643,23 @@ impl Finder {
         }
     }
     #[inline]
-    fn matches_ignore_path(&self, dir: &DirEntry) -> bool {
-        self.search_config.matches_ignore_path(dir.as_ref())
+    fn matches_ignore_path<T: DirEntryLike>(&self, dir: &T) -> bool {
+        self.search_config.matches_ignore_path(dir.as_bytes())
     }
 
     #[inline]
-    fn handle_depth_limit(
+    fn handle_depth_limit<T: DirEntryLike>(
         &self,
-        dir: &DirEntry,
+        dir: &T,
         should_send: bool,
         sender: &mut BatchSender,
         ctx: &WorkerContext<'_>,
     ) -> bool {
-        if self.depth().is_some_and(|depth| dir.depth >= depth.get()) {
-            if should_send && sender.send(dir.clone()).is_err() {
+        if self
+            .depth()
+            .is_some_and(|depth| dir.depth() >= depth.get() as _)
+        {
+            if should_send && sender.send(dir.as_owned()).is_err() {
                 ctx.signal_shutdown()
             } // Cloning costs very little here.
             return false; // Depth limit reached, stop processing

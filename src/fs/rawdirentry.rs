@@ -117,6 +117,10 @@ impl DirEntryLike for RawDirEntry<'_> {
     fn as_cstr(&self) -> &CStr {
         self.path
     }
+    #[inline]
+    fn as_owned(&self) -> DirEntry {
+        self.to_owned()
+    }
 
     #[inline]
     fn file_type(&self) -> FileType {
@@ -143,6 +147,11 @@ impl DirEntryLike for DirEntry {
     #[inline]
     fn as_cstr(&self) -> &CStr {
         &self.path
+    }
+
+    #[inline]
+    fn as_owned(&self) -> DirEntry {
+        self.clone()
     }
 
     #[inline]

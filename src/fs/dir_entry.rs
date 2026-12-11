@@ -396,13 +396,8 @@ impl DirEntry {
         // require superuser permissions, breaking current behaviour.
         // Unfortunately, because the error returned is just 'PERMISSION DENIED' (find the appropriate libc errno for it)
         // We can't just 'retry' certain files, ie ones in /proc
-
         // SAFETY: the pointer is null terminated
-        #[cfg(not(all(target_os = "macos", target_pointer_width = "64")))]
-        let fd = unsafe { libc::open(self.as_ptr(), FLAGS) };
-        #[cfg(all(target_os = "macos", target_pointer_width = "64"))]
-        // SAFETY: as above.
-        let fd = unsafe { util::openat_nocancel(libc::AT_FDCWD, self.as_ptr(), FLAGS) };
+        let fd = unsafe { fs::unix::openat(AT_FDCWD, self.as_ptr(), FLAGS) };
         if fd < 0 {
             return Err(os_error!().into());
         }
@@ -419,12 +414,8 @@ impl DirEntry {
         const FLAGS: c_int = O_CLOEXEC | O_DIRECTORY | O_NONBLOCK | O_RDONLY;
 
         let rawfd = parent_fd.as_raw_fd();
-        #[cfg(not(all(target_os = "macos", target_pointer_width = "64")))]
         // SAFETY: child_name is null-terminated; parent_fd is a valid open directory fd.
-        let fd = unsafe { libc::openat(rawfd, child_name.as_ptr(), FLAGS) };
-        #[cfg(all(target_os = "macos", target_pointer_width = "64"))]
-        // SAFETY: as above
-        let fd = unsafe { util::openat_nocancel(rawfd, child_name.as_ptr(), FLAGS) };
+        let fd = unsafe { fs::unix::openat(rawfd, child_name.as_ptr(), FLAGS) };
         if fd < 0 {
             return Err(os_error!().into());
         }

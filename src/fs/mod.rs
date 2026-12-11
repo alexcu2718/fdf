@@ -4,6 +4,7 @@ mod iter;
 mod owned_dir;
 mod types;
 mod unique_dirent;
+mod unix;
 pub use owned_dir::{DirStream, OwnedDir};
 
 #[cfg(has_faster_readdir)]

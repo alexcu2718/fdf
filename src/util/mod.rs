@@ -8,20 +8,6 @@ pub use memchr_derivations::memrchr;
 pub use unique::Unique;
 #[cfg(any(target_os = "linux", target_os = "android", has_d_namlen))]
 pub use utils::dirent_const_time_strlen;
-#[cfg(any(
-    target_os = "linux",
-    target_os = "android",
-    target_os = "openbsd",
-    target_os = "netbsd",
-    target_os = "illumos",
-    target_os = "solaris"
-))]
-pub use utils::getdents64;
-#[cfg(any(target_os = "macos", target_os = "freebsd"))]
-pub use utils::getdirentries64;
-
-#[cfg(all(target_os = "macos", target_pointer_width = "64"))]
-pub(crate) use utils::openat_nocancel;
 
 pub use utils::dirent_name_length;
 pub(crate) use utils::unlikely;

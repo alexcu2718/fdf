@@ -1,5 +1,5 @@
 //CURRENTLY UNSURE WHAT TO MAKE PUBLIC ETC.
-use crate::{DirEntryError, Unique, dirent64, fs, readdir64, util};
+use crate::{DirEntryError, Unique, dirent64, fs, readdir64};
 #[allow(unused)]
 use core::mem::{ManuallyDrop, MaybeUninit};
 use core::ptr::NonNull;
@@ -222,7 +222,7 @@ impl<const BUFFER_SIZE: usize> OwnedFdDir<BUFFER_SIZE> {
         {
             // SAFETY: passing a valid buffer of `BUFFER_SIZE` bytes to an open file descriptor
             unsafe {
-                util::getdents64(
+                fs::unix::getdents64(
                     self.as_raw_fd(),
                     (&raw mut self.syscall_buffer).cast(),
                     BUFFER_SIZE,
@@ -233,7 +233,7 @@ impl<const BUFFER_SIZE: usize> OwnedFdDir<BUFFER_SIZE> {
         {
             // SAFETY: passing a valid buffer to an open file descriptor and base pointer
             unsafe {
-                util::getdirentries64(
+                fs::unix::getdirentries64(
                     self.as_raw_fd(),
                     (&raw mut self.syscall_buffer).cast(),
                     BUFFER_SIZE,

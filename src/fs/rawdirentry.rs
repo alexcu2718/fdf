@@ -4,7 +4,6 @@ use core::ffi::CStr;
 use core::fmt;
 use core::ops::Deref;
 use std::ffi::OsStr;
-use std::os::fd::AsRawFd;
 use std::path::Path;
 
 /// A borrowed directory entry that doesn't allocate its path.
@@ -138,98 +137,12 @@ impl DirEntryLike for RawDirEntry<'_> {
     fn file_name_index(&self) -> usize {
         self.file_name_index
     }
-
-    #[inline]
-    fn check_symlink_traversibility_at<T: AsRawFd>(&self, opt_fd: Option<&T>) -> bool {
-        debug_assert!(
-            self.file_type().is_symlink(),
-            "we only expect symlinks to use this function(hence private)"
-        );
-        // Return cached result if available
-        if let Some(cached) = self.is_cached_traversable.get() {
-            return cached;
-        }
-
-        // Compute and cache the result
-        let is_traversible = opt_fd.map_or_else(
-            || self.check_symlink_traversibility_at(opt_fd),
-            |fd| {
-                self.get_statat(fd)
-                    .is_ok_and(|entry| FileType::from(&entry).is_dir())
-            },
-        );
-
-        self.is_cached_traversable.set(Some(is_traversible));
-        is_traversible
-    }
-
-    /// Checks if a symlink points to a traversible directory, caching the result.
-    #[inline]
-    fn check_symlink_traversablility(&self) -> bool {
-        debug_assert!(
-            self.file_type().is_symlink(),
-            "we only expect symlinks to use this function(hence private)"
-        );
-        // Return cached result if available
-        if let Some(cached) = self.is_cached_traversable.get() {
-            return cached;
-        }
-
-        // Compute and cache the result
-        let is_traversible = self
-            .get_stat()
-            .is_ok_and(|entry| FileType::from(&entry).is_dir());
-
-        self.is_cached_traversable.set(Some(is_traversible));
-        is_traversible
-    }
 }
 
 impl DirEntryLike for DirEntry {
     #[inline]
     fn as_cstr(&self) -> &CStr {
         &self.path
-    }
-
-    #[inline]
-    fn check_symlink_traversibility_at<T: AsRawFd>(&self, opt_fd: Option<&T>) -> bool {
-        // Return cached result if available
-        if let Some(cached) = self.is_cached_traversable.get() {
-            return cached;
-        }
-
-        // Compute and cache the result
-        let is_traversible = opt_fd.map_or_else(
-            || self.check_symlink_traversibility_at(opt_fd),
-            |fd| {
-                self.get_statat(fd)
-                    .is_ok_and(|entry| FileType::from(&entry).is_dir())
-            },
-        );
-
-        self.is_cached_traversable.set(Some(is_traversible));
-        is_traversible
-    }
-
-    /// Checks if a symlink points to a traversible directory, caching the result.
-    #[inline]
-    fn check_symlink_traversablility(&self) -> bool {
-        debug_assert!(
-            self.file_type().is_symlink(),
-            "we only expect symlinks to use this function(hence private)"
-        );
-        // Return cached result if available
-        if let Some(cached) = self.is_cached_traversable.get() {
-            return cached;
-        }
-
-        // Compute and cache the result
-        let is_traversible = self
-            .get_stat()
-            .is_ok_and(|entry| FileType::from(&entry).is_dir());
-
-        self.is_cached_traversable.set(Some(is_traversible));
-        is_traversible
     }
 
     #[inline]

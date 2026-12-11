@@ -14,19 +14,57 @@ use std::path::Path;
 /// Private module implementing the sealed-trait pattern: only types defined in
 /// this crate ([`DirEntry`] and [`fs::RawDirEntry`]) may implement [`DirEntryLike`].
 mod sealed {
-    pub trait Sealed {}
+    use core::cell::Cell;
+
+    pub trait Sealed {
+        /// Lazily computed result of "does this symlink point to a directory".
+        fn traversable_cache(&self) -> &Cell<Option<bool>>;
+    }
 }
 
-impl sealed::Sealed for DirEntry {}
-impl sealed::Sealed for fs::RawDirEntry<'_> {}
+impl sealed::Sealed for DirEntry {
+    #[inline]
+    fn traversable_cache(&self) -> &Cell<Option<bool>> {
+        &self.is_cached_traversable
+    }
+}
+impl sealed::Sealed for fs::RawDirEntry<'_> {
+    #[inline]
+    fn traversable_cache(&self) -> &Cell<Option<bool>> {
+        &self.is_cached_traversable
+    }
+}
 
 pub trait DirEntryLike: sealed::Sealed {
     fn as_cstr(&self) -> &CStr;
     fn file_type(&self) -> FileType;
     fn depth(&self) -> usize;
 
-    fn check_symlink_traversablility(&self) -> bool;
-    fn check_symlink_traversibility_at<T: AsRawFd>(&self, opt_fd: Option<&T>) -> bool;
+    /// Checks if a symlink points to a traversible directory, caching the result.
+    #[inline]
+    fn check_symlink_traversablility(&self) -> bool {
+        self.check_symlink_traversibility_at::<OwnedFd>(None)
+    }
+
+    /// As [`Self::check_symlink_traversablility`], resolving relative to `opt_fd` when given
+    /// (via `fstatat`), otherwise via `stat` on the full path.
+    #[inline]
+    fn check_symlink_traversibility_at<T: AsRawFd>(&self, opt_fd: Option<&T>) -> bool {
+        debug_assert!(
+            self.file_type().is_symlink(),
+            "we only expect symlinks to use this function(hence private)"
+        );
+        let cache = self.traversable_cache();
+        if let Some(cached) = cache.get() {
+            return cached;
+        }
+
+        let stat_result = opt_fd.map_or_else(|| self.get_stat(), |fd| self.get_statat(fd));
+        let is_traversible = stat_result.is_ok_and(|entry| FileType::from(&entry).is_dir());
+
+        cache.set(Some(is_traversible));
+        is_traversible
+    }
 
     /**
     Converts a directory entry to a full, canonical path, resolving all symlinks

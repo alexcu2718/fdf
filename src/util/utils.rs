@@ -1,6 +1,7 @@
 #![allow(clippy::integer_division, clippy::integer_division_remainder_used)]
 use crate::dirent64;
 use core::ffi::{CStr, c_char};
+
 // https://users.rust-lang.org/t/compiler-hint-for-unlikely-likely-for-if-branches/62102/4
 // copied from hashbrown
 #[inline]

@@ -78,16 +78,12 @@ fn main() -> Result<(), Box<dyn Error>> {
 
 */
 
-use crate::DirEntryError;
 use crate::fs::{DirEntryLike as _, FileType, Result};
+use crate::{DirEntryError, util};
 use core::cell::Cell;
 use core::ffi::CStr;
 use core::fmt;
-#[allow(unused)]
-use libc::{
-    AT_FDCWD, AT_SYMLINK_NOFOLLOW, F_OK, O_CLOEXEC, O_DIRECTORY, O_NONBLOCK, O_RDONLY, R_OK, W_OK,
-    X_OK, access, faccessat, fstatat, lstat, stat,
-};
+use libc::{lstat, stat};
 #[allow(unused)]
 use std::os::fd::{AsFd as _, AsRawFd, FromRawFd as _, OwnedFd};
 use std::{
@@ -361,7 +357,7 @@ impl DirEntry {
 
         let cstr = CString::new(path_ref)?;
 
-        let file_name_index = Self::_file_name_index(path_ref);
+        let file_name_index = util::_file_name_index(path_ref);
         // extract information from successful stat call
         let get_stat: stat = stat_syscall!(lstat, cstr.as_ptr())?;
         let file_type = FileType::from(&get_stat);

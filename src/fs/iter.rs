@@ -207,11 +207,11 @@ impl Metadata<'_> {
     let entry = iter.next().unwrap();
     // The filename is the tail of the full path, which starts with the base path.
     assert_eq!(entry.file_name(), b"file1.txt");
-    assert!(entry.as_bytes().starts_with(dir.as_bytes()));
-    assert!(entry.as_bytes().ends_with(b"/file1.txt"));
+    assert!(entry.starts_with(dir.as_bytes()));
+    assert!(entry.ends_with(b"/file1.txt"));
     // One level deeper than the directory it was read from.
     assert_eq!(entry.depth(), dir.depth() + 1);
-    assert_eq!(entry.file_type(), FileType::RegularFile);
+    assert!(entry.is_regular_file());
     fs::remove_dir_all(&temp_dir).unwrap();
     ```
     */
@@ -219,6 +219,18 @@ impl Metadata<'_> {
     pub fn construct_direntry(&mut self, drnt: &Unique<dirent64>) -> DirEntry {
         self.construct_raw_direntry(drnt).into()
     }
+
+    /**
+    Builds a borrowed [`RawDirEntry`] from a raw `dirent64` pointer, using the bookmarked base path.
+
+    This is the actual implementation behind [`Self::construct_direntry`] (which just calls this
+    and converts the result `.into()` an owned [`DirEntry`]); see that method's docs above for the
+    full breakdown of how the file type, path, inode, depth and `file_name_index` are derived.
+
+    The returned [`RawDirEntry`] borrows its path from `self`'s shared buffer rather than
+    allocating, which is cheaper when the entry doesn't need to outlive the next call into this
+    `Metadata` (the buffer is overwritten on every call, see [`Self::copy_dname`]).
+    */
     #[inline]
     pub fn construct_raw_direntry(&mut self, drnt: &Unique<dirent64>) -> RawDirEntry<'_> {
         RawDirEntry {

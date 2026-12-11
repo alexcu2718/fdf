@@ -335,7 +335,6 @@ impl FinderBuilder {
         Ok(Finder {
             root: resolved_root,
             search_config,
-            custom_filter: self.filter,
             starting_filesystem,
             inode_cache,
             errors,

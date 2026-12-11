@@ -39,8 +39,6 @@ pub struct Finder {
     pub(crate) root: Box<OsStr>,
     /// Configuration for search criteria and filtering options
     pub(crate) search_config: SearchConfig,
-    /// Optional custom filter function for advanced entry filtering
-    pub(crate) custom_filter: Option<fn(&DirEntry) -> bool>,
     /// Filesystem device ID for same-filesystem constraint (optional)
     pub(crate) starting_filesystem: Option<u64>,
     /// Cache for (device, inode) pairs to prevent duplicate traversal with symlinks
@@ -471,7 +469,7 @@ impl Finder {
     /// Applies custom file filtering logic
     #[inline]
     fn file_filter(&self, dir: &DirEntry, opt_fd: Option<BorrowedFd>) -> bool {
-        self.matches_filters(dir, opt_fd) && self.custom_filter.is_none_or(|func| func(dir))
+        self.matches_filters(dir, opt_fd)
     }
 
     #[inline]

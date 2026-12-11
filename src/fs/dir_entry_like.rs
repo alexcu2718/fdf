@@ -4,7 +4,8 @@ use chrono::{DateTime, Utc};
 use core::cell::Cell;
 use core::ffi::{CStr, c_char};
 use libc::{
-    AT_FDCWD, AT_SYMLINK_NOFOLLOW, F_OK, R_OK, W_OK, X_OK, access, faccessat, fstatat, lstat, stat,
+    AT_FDCWD, AT_SYMLINK_NOFOLLOW, F_OK, R_OK, W_OK, X_OK, access, faccessat, free, fstatat, lstat,
+    realpath, stat,
 };
 use std::ffi::OsStr;
 use std::os::fd::{AsRawFd, OwnedFd};
@@ -124,7 +125,7 @@ pub trait DirEntryLike: sealed::Sealed {
                 (self.file_type(), self.ino())
             };
 
-            let file_name_index = Self::_file_name_index(full_path.to_bytes());
+            let file_name_index = util::_file_name_index(full_path.to_bytes());
 
             Ok(DirEntry {
                 path: full_path.into(),
@@ -364,7 +365,7 @@ pub trait DirEntryLike: sealed::Sealed {
         F: Fn(&CStr) -> Result<T>,
     {
         // SAFETY: realpath mallocs a null-terminated string that must be freed, the pointer is null terminated
-        let ptr = unsafe { libc::realpath(self.as_ptr(), core::ptr::null_mut()) };
+        let ptr = unsafe { realpath(self.as_ptr(), core::ptr::null_mut()) };
 
         if ptr.is_null() {
             return Err(os_error!().into());
@@ -377,7 +378,7 @@ pub trait DirEntryLike: sealed::Sealed {
         let result = f(cstr);
 
         // SAFETY: ptr was allocated by realpath(), so we must free it explicitly(only after function is run)
-        unsafe { libc::free(ptr.cast()) }
+        unsafe { free(ptr.cast()) }
 
         result
     }
@@ -518,18 +519,6 @@ pub trait DirEntryLike: sealed::Sealed {
         )
         .ok_or(DirEntryError::TimeError)
     }
-    #[inline]
-    #[must_use]
-    /// stupid internal helper with few use cases.
-    fn _file_name_index(path: &[u8]) -> usize {
-        // the entries going into this are filepaths, therefore they must have length 1
-        if util::unlikely(path.len() == 1) {
-            return 0;
-        }
-        debug_assert!(!path.is_empty(), "should never be empty");
-        debug_assert!(!path.ends_with(b"/"), "file path ends with a slash!"); //debug asserts for development
-        util::memrchr(b'/', path).map_or(1, |pos| pos + 1)
-    }
 
     // #[inline]
     // pub fn join(&self, x: &CStr) -> Box<[u8]> {
@@ -641,6 +630,23 @@ pub trait DirEntryLike: sealed::Sealed {
     #[must_use]
     fn is_symlink(&self) -> bool {
         self.file_type().is_symlink()
+    }
+    #[inline]
+    #[must_use]
+    fn starts_with(&self, needle: &[u8]) -> bool {
+        self.as_bytes().starts_with(needle)
+    }
+
+    #[inline]
+    #[must_use]
+    fn contains(&self, needle: &u8) -> bool {
+        self.as_bytes().contains(needle)
+    }
+
+    #[inline]
+    #[must_use]
+    fn ends_with(&self, needle: &[u8]) -> bool {
+        self.as_bytes().ends_with(needle)
     }
 
     /// Checks a directory fd for emptiness, consuming it. Returns false if a stream can't be created.
@@ -880,7 +886,7 @@ pub trait DirEntryLike: sealed::Sealed {
     fn is_executable(&self) -> bool {
         // X_OK is the execute permission, requires access call
         // SAFETY: We know the path is valid because internally it's a cstr
-        self.is_regular_file() && unsafe { libc::access(self.as_ptr(), libc::X_OK) == 0 }
+        self.is_regular_file() && unsafe { access(self.as_ptr(), X_OK) == 0 }
     }
 
     /**

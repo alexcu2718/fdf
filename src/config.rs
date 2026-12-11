@@ -1,6 +1,6 @@
 use crate::SearchConfigError;
 use crate::filters::{FileTypeFilter, SizeFilter, TimeFilter};
-use crate::fs::{DirEntry, FileType};
+use crate::fs::{DirEntryLike, FileType};
 use crate::util::glob_to_regex;
 use core::num::NonZeroU32;
 use core::ops::Deref;
@@ -340,12 +340,12 @@ impl SearchConfig {
     #[inline]
     #[must_use]
     #[allow(clippy::cast_sign_loss)] // Sign loss does not matter here
-    pub fn matches_size(&self, entry: &DirEntry) -> bool {
+    pub fn matches_size<T: DirEntryLike>(&self, entry: &T) -> bool {
         let Some(filter_size) = self.size_filter else {
             return true; // No filter means always match
         };
 
-        match entry.file_type {
+        match entry.file_type() {
             FileType::RegularFile => entry
                 .file_size()
                 .is_ok_and(|sz| filter_size.is_within_size(sz)),
@@ -353,7 +353,7 @@ impl SearchConfig {
             FileType::Symlink => {
                 entry.exists()
                     && entry.get_stat().is_ok_and(|statted| {
-                        FileType::from_stat(&statted) == FileType::RegularFile
+                        FileType::from_stat(&statted).is_regular_file()
                             && filter_size.is_within_size(statted.st_size as _)
                     })
             }
@@ -365,7 +365,11 @@ impl SearchConfig {
     #[inline]
     #[must_use]
     #[allow(clippy::cast_sign_loss)] // Sign loss does not matter here
-    pub(crate) fn matches_size_at<T: AsRawFd>(&self, entry: &DirEntry, opt_fd: Option<&T>) -> bool {
+    pub(crate) fn matches_size_at<T: AsRawFd>(
+        &self,
+        entry: &impl DirEntryLike,
+        opt_fd: Option<&T>,
+    ) -> bool {
         let Some(filter_size) = self.size_filter else {
             return true; // No filter means always match Option<std::os::fd::BorrowedFd>
         };
@@ -408,7 +412,7 @@ impl SearchConfig {
     /// Supports common file types: file, dir, symlink, device, pipe, etc
     #[inline]
     #[must_use]
-    pub fn matches_type(&self, entry: &DirEntry) -> bool {
+    pub fn matches_type<T: DirEntryLike>(&self, entry: &T) -> bool {
         let Some(type_filter) = self.type_filter else {
             return true;
         };
@@ -429,7 +433,11 @@ impl SearchConfig {
 
     #[inline]
     #[must_use]
-    pub(crate) fn matches_type_at<T: AsRawFd>(&self, entry: &DirEntry, opt_fd: Option<&T>) -> bool {
+    pub(crate) fn matches_type_at<T: AsRawFd>(
+        &self,
+        entry: &impl DirEntryLike,
+        opt_fd: Option<&T>,
+    ) -> bool {
         let Some(type_filter) = self.type_filter else {
             return true;
         };
@@ -452,7 +460,7 @@ impl SearchConfig {
     /// Returns true if the file's modification time matches the filter criteria
     #[inline]
     #[must_use]
-    pub fn matches_time(&self, entry: &DirEntry) -> bool {
+    pub fn matches_time<T: DirEntryLike>(&self, entry: &T) -> bool {
         let Some(time_filter) = self.time_filter else {
             return true; // No filter means always match
         };
@@ -468,7 +476,11 @@ impl SearchConfig {
 
     #[inline]
     #[must_use]
-    pub(crate) fn matches_time_at<T: AsRawFd>(&self, entry: &DirEntry, opt_fd: Option<&T>) -> bool {
+    pub(crate) fn matches_time_at<T: AsRawFd>(
+        &self,
+        entry: &impl DirEntryLike,
+        opt_fd: Option<&T>,
+    ) -> bool {
         let Some(time_filter) = self.time_filter else {
             return true; // No filter means always match
         };
@@ -486,12 +498,12 @@ impl SearchConfig {
     /// If `full_path` is false, only checks the filename
     #[inline]
     #[must_use]
-    pub fn matches_path(&self, dir: &DirEntry, full_path: bool) -> bool {
+    pub fn matches_path<T: DirEntryLike>(&self, dir: &T, full_path: bool) -> bool {
         // Use arithmetic to avoid branching costs.
         let index_amount = core::hint::select_unpredictable(full_path, 0, dir.file_name_index());
 
         // SAFETY: we are always indexing within bounds.
-        let candidate = unsafe { dir.get_unchecked(index_amount..) };
+        let candidate = unsafe { dir.as_bytes().get_unchecked(index_amount..) };
 
         self.regex_match
             .as_ref()

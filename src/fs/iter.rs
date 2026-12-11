@@ -1,3 +1,4 @@
+use crate::fs::{DirEntryLike, RawDirEntry};
 #[allow(unused)]
 use crate::{
     Unique, dirent64,
@@ -42,7 +43,8 @@ impl AsFd for Metadata<'_> {
 impl Metadata<'_> {
     #[inline]
     #[expect(clippy::indexing_slicing, reason = "panic free")]
-    fn new(path: &DirEntry, fd: BorrowedFd) -> Self {
+    fn new(spath: &impl DirEntryLike, fd: BorrowedFd) -> Self {
+        let path = spath.as_bytes();
         let needs_slash = usize::from(path != b"/");
         /*
         Fast-path filename capacity (+NUL is included in the filename during append).
@@ -67,11 +69,12 @@ impl Metadata<'_> {
 
         // In-bounds always
         buffer[len].write(b'/');
-
+        #[expect(clippy::cast_possible_truncation, reason = "below u32")]
         Self {
             buffer,
             file_index: len + needs_slash,
-            depth: path.depth,
+
+            depth: spath.depth() as u32,
             // SAFETY: It is always a valid fd and this struct is ONLY EVER DROPPED when the main struct its part of is dropped.
             fd: unsafe { BorrowedFd::borrow_raw(fd.as_raw_fd()) },
         }
@@ -188,7 +191,7 @@ impl Metadata<'_> {
     The entry produced by this function is what [`DirIter::next`] yields:
 
     ```
-    use fdf::fs::{DirEntry, FileType};
+    use fdf::fs::{DirEntry, DirEntryLike as _, FileType};
     use std::fs::{self, File};
 
     let temp_dir = std::env::temp_dir().join("test_construct_direntry");
@@ -214,14 +217,18 @@ impl Metadata<'_> {
     */
     #[inline]
     pub fn construct_direntry(&mut self, drnt: &Unique<dirent64>) -> DirEntry {
-        DirEntry {
-            path: self.copy_dname(drnt).into(),
-            // SAFETY: Just obtained, safe to access memory
-            inode: unsafe { drnt.d_ino() },
-            // filetype Only fall back to an `fstatat` when the filesystem doesn't supply `d_type`  (skipping the syscall is a massive perf win).
-            file_type: self.get_filetype(drnt),
+        self.construct_raw_direntry(drnt).into()
+    }
+    #[inline]
+    pub fn construct_raw_direntry(&mut self, drnt: &Unique<dirent64>) -> RawDirEntry<'_> {
+        RawDirEntry {
             depth: self.depth + 1,
             file_name_index: self.file_index,
+            // filetype Only fall back to an `fstatat` when the filesystem doesn't supply `d_type`  (skipping the syscall is a massive perf win).
+            file_type: self.get_filetype(drnt),
+            path: self.copy_dname(drnt),
+            // SAFETY: Just obtained, safe to access memory
+            inode: unsafe { drnt.d_ino() },
             is_cached_traversable: Cell::new(None), // Lazy cache for traversal checks
         }
     }
@@ -283,7 +290,7 @@ pub type GetDents<'dir, const BUFFER_SIZE: usize = { fs::BUFFER_SIZE }> =
    # Examples
 
    ```
-   use fdf::fs::DirEntry;
+   use fdf::fs::{DirEntry, DirEntryLike as _};
    use std::fs::{self, File};
 
    let temp_dir = std::env::temp_dir().join("test_dir_iter_docs");
@@ -370,7 +377,7 @@ impl<S: DirStream> DirIter<'_, S> {
     # Examples
 
     ```
-    use fdf::fs::DirEntry;
+    use fdf::fs::{DirEntry,DirEntryLike as _};
     use std::fs::{self, File};
 
     let temp_dir = std::env::temp_dir().join("test_get_next_entry");
@@ -405,7 +412,7 @@ impl<S: DirStream> DirIter<'_, S> {
     `meta` for the lifetime of the returned reference:
 
     ```
-    use fdf::fs::{DirEntry, DirStream};
+    use fdf::fs::{DirEntry, DirEntryLike as _, DirStream};
     use std::fs::{self, File};
 
     let temp_dir = std::env::temp_dir().join("test_get_next_entry_construct");
@@ -446,7 +453,7 @@ impl<S: DirStream> DirIter<'_, S> {
 
     /// Opens `dir` and wraps it in an iterator.
     #[inline]
-    pub(crate) fn new(dir: &DirEntry) -> Result<Self> {
+    pub(crate) fn new(dir: &impl DirEntryLike) -> Result<Self> {
         Self::from_fd(dir.open()?, dir)
     }
 
@@ -455,7 +462,7 @@ impl<S: DirStream> DirIter<'_, S> {
     /// Used when the caller already holds an fd obtained via `openat`, avoiding a second
     /// full-path resolution for the child directory.
     #[inline]
-    pub(crate) fn from_fd(dfd: OwnedFd, dir: &DirEntry) -> Result<Self> {
+    pub(crate) fn from_fd(dfd: OwnedFd, dir: &impl DirEntryLike) -> Result<Self> {
         S::from_owned_fd(dfd).map(|fd| Self {
             // Captured before `dfd` is consumed below; the fd value itself never changes afterwards.
             // SAFETY: valid until S is dropped.
@@ -484,7 +491,7 @@ impl<S: DirStream> Iterator for DirIter<'_, S> {
     Basic usage, matching a single created file:
 
     ```
-    use fdf::fs::DirEntry;
+    use fdf::fs::{DirEntry, DirEntryLike as _};
     use std::fs::{self, File};
 
     let temp_dir = std::env::temp_dir().join("test_dir_iter_next");
@@ -509,7 +516,7 @@ impl<S: DirStream> Iterator for DirIter<'_, S> {
     including collecting entries for both a file and a subdirectory into a `Vec`:
 
     ```
-    use fdf::fs::{DirEntry, FileType};
+    use fdf::fs::{DirEntry, DirEntryLike as _, FileType};
     use std::fs::{self, File};
 
     let temp_dir = std::env::temp_dir().join("test_dir_iter_next_collect");

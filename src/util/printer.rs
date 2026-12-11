@@ -1,7 +1,7 @@
 #![allow(clippy::missing_inline_in_public_items)]
 use crate::{
     SearchConfigError, TraversalError,
-    fs::{DirEntry, FileType},
+    fs::{DirEntry, DirEntryLike as _, FileType},
 };
 use compile_time_ls_colours::file_type_colour;
 
@@ -220,7 +220,7 @@ where
 
 #[inline]
 fn extension_colour(entry: &DirEntry) -> &[u8] {
-    match entry.file_type {
+    match entry.file_type() {
         FileType::RegularFile | FileType::Unknown => entry
             .extension()
             .map_or(RESET, |pos| file_type_colour!(pos)),

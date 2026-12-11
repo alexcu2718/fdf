@@ -1,5 +1,9 @@
 #[allow(unused)]
-use core::ffi::{c_char, c_int, c_void};
+use core::ffi::{CStr, c_char, c_int, c_void};
+
+use crate::fs;
+use libc::{O_CLOEXEC, O_DIRECTORY, O_NONBLOCK, O_RDONLY};
+use std::os::fd::{AsRawFd, FromRawFd as _, OwnedFd};
 unsafe extern "C" {
     #[cfg(all(target_os = "macos", target_pointer_width = "64"))]
     #[link_name = "openat$NOCANCEL"]
@@ -8,7 +12,25 @@ unsafe extern "C" {
 } // dont need variadic signature but API has to meet the same as below.
 
 #[cfg(not(all(target_os = "macos", target_pointer_width = "64")))]
-pub(crate) use libc::openat;
+use libc::openat;
+
+/// Opens a child directory by name relative to an already-open parent directory fd.
+///
+/// Uses `openat(2)/openat_nocancel` to avoid a full path resolution — the kernel resolves the name
+/// relative to `parent_fd` directly.  The same flags as [`Self::open`] are used.
+#[inline]
+pub(crate) fn open_at<T: AsRawFd>(parent_fd: &T, child_name: &CStr) -> fs::Result<OwnedFd> {
+    const FLAGS: c_int = O_CLOEXEC | O_DIRECTORY | O_NONBLOCK | O_RDONLY;
+
+    let rawfd = parent_fd.as_raw_fd();
+    // SAFETY: child_name is null-terminated; parent_fd is a valid open directory fd.
+    let fd = unsafe { openat(rawfd, child_name.as_ptr(), FLAGS) };
+    if fd < 0 {
+        return Err(os_error!().into());
+    }
+    // SAFETY: checked for negative ret values
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
 
 /**
   Wrapper for direct getdents syscalls

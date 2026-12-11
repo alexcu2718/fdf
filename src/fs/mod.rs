@@ -2,10 +2,12 @@ mod dir_entry;
 mod file_type;
 mod iter;
 mod owned_dir;
+mod rawdirentry;
 mod types;
 mod unique_dirent;
 mod unix;
 pub use owned_dir::{DirStream, OwnedDir};
+pub use rawdirentry::{DirEntryLike, RawDirEntry};
 
 #[cfg(has_faster_readdir)]
 pub use {iter::GetDents, iter::Metadata, owned_dir::OwnedFdDir, types::BUFFER_SIZE};

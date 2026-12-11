@@ -2,13 +2,14 @@
 use crate::{
     SearchConfigError, config,
     filters::{FileTypeFilter, SizeFilter, TimeFilter},
-    fs::DirEntry,
-    walk::{DirEntryFilter, FilterType, finder::Finder},
+    fs::{DirEntry, DirEntryLike as _},
+    walk::finder::{FileFilterFn, Finder},
 };
 
 use core::num::{NonZeroU32, NonZeroUsize};
 use dashmap::DashSet;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
+
 use std::{
     ffi::{OsStr, OsString},
     fs::metadata,
@@ -39,7 +40,7 @@ pub struct FinderBuilder {
     pub(crate) extension_match: Option<Box<[u8]>>,
     pub(crate) max_depth: Option<NonZeroU32>,
     pub(crate) follow_symlinks: bool,
-    pub(crate) filter: Option<DirEntryFilter>,
+    pub(crate) filter: Option<fn(&DirEntry) -> bool>,
     pub(crate) size_filter: Option<SizeFilter>,
     pub(crate) time_filter: Option<TimeFilter>,
     pub(crate) file_type: Option<FileTypeFilter>,
@@ -325,7 +326,7 @@ impl FinderBuilder {
             self.ignore_glob_patterns,
         )?;
 
-        let lambda: FilterType = |rconfig, rdir, rfilter, opt_fd| {
+        let lambda: FileFilterFn = |rconfig, rdir, rfilter, opt_fd| {
             {
                 // arrange the filters by order of costliness
                 rconfig.matches_extension(&rdir.file_name())

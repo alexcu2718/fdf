@@ -1,8 +1,8 @@
 use crate::{
     DirEntryError, SearchConfig, SearchConfigError, TraversalError,
-    fs::{DirEntry, FileType},
+    fs::{DirEntry, DirEntryLike, FileType},
     util::PrinterBuilder,
-    walk::{DirEntryFilter, FilterType, finder_builder::FinderBuilder},
+    walk::finder_builder::FinderBuilder,
 };
 use core::{
     ffi::CStr,
@@ -23,6 +23,11 @@ use std::{
     thread,
 };
 
+/// Signature of the combined filter function applied to each directory entry,
+/// built from the configured search criteria and an optional custom filter.
+pub(crate) type FileFilterFn =
+    fn(&SearchConfig, &DirEntry, Option<fn(&DirEntry) -> bool>, Option<BorrowedFd<'_>>) -> bool;
+
 /**
 The `Finder` struct is the main entry point for the file search.
 Its methods are exposed for building the search configuration
@@ -40,9 +45,9 @@ pub struct Finder {
     /// Configuration for search criteria and filtering options
     pub(crate) search_config: SearchConfig,
     /// Optional custom filter function for advanced entry filtering
-    pub(crate) custom_filter: Option<DirEntryFilter>,
+    pub(crate) custom_filter: Option<fn(&DirEntry) -> bool>,
     /// Internal filter logic combining all filtering criteria
-    pub(crate) file_filter: FilterType,
+    pub(crate) file_filter: FileFilterFn,
     /// Filesystem device ID for same-filesystem constraint (optional)
     pub(crate) starting_filesystem: Option<u64>,
     /// Cache for (device, inode) pairs to prevent duplicate traversal with symlinks
@@ -437,7 +442,7 @@ impl Finder {
     /// Determines if a directory should be traversed and caches the result
     #[inline]
     fn should_traverse(&self, dir: &DirEntry, opt_fd: Option<BorrowedFd>) -> bool {
-        match (dir.file_type, self.is_following_symlinks()) {
+        match (dir.file_type(), self.is_following_symlinks()) {
             // Regular directory - always traversable
             (FileType::Directory, _) => true,
 
@@ -450,7 +455,7 @@ impl Finder {
     }
     /// Filters out hidden files if configured to do so
     #[inline]
-    const fn keep_hidden(&self, dir: &DirEntry) -> bool {
+    fn keep_hidden(&self, dir: &DirEntry) -> bool {
         !self.search_config.hide_hidden || !dir.is_hidden()
         // Some efficient boolean short circuits here to avoid checking
     }
@@ -519,15 +524,11 @@ impl Finder {
 
     #[inline]
     fn build_ignore_context(
-        dir: &DirEntry,
+        dir: &impl DirEntryLike,
         filedes: BorrowedFd,
         mparent: Option<Arc<IgnoreContext>>,
     ) -> Option<Arc<IgnoreContext>> {
-        debug_assert!(
-            dir.is_traversable(),
-            "we expect this entry to be traversable"
-        );
-
+        debug_assert!(dir.file_type().is_dir() || dir.file_type().is_symlink(), "");
         let parent = mparent?;
         let repo_active = parent.repo_active || Self::has_git_dir(filedes);
 
@@ -595,7 +596,7 @@ impl Finder {
     #[allow(clippy::cast_sign_loss)]
     #[allow(unfulfilled_lint_expectations)] // for systems with 32bit `st_dev`
     #[allow(unused)] // fix a bug in rust-analyzer TODO check if this can be removed. (buggy on only THIS system ffs)
-    fn directory_or_symlink_filter(&self, dir: &DirEntry) -> bool {
+    fn directory_or_symlink_filter(&self, dir: &impl DirEntryLike) -> bool {
         let inode_cache = self.inode_cache.as_ref();
         let start_fs = self.starting_filesystem;
 

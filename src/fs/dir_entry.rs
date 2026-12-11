@@ -179,6 +179,20 @@ impl core::ops::Deref for DirEntry {
     }
 }
 
+impl PartialEq<Path> for DirEntry {
+    #[inline]
+    fn eq(&self, other: &Path) -> bool {
+        self.as_path() == other
+    }
+}
+
+impl PartialEq<CStr> for DirEntry {
+    #[inline]
+    fn eq(&self, other: &CStr) -> bool {
+        self.as_cstr() == other
+    }
+}
+
 impl AsRef<[u8]> for DirEntry {
     #[inline]
     fn as_ref(&self) -> &[u8] {

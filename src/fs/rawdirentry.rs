@@ -41,6 +41,26 @@ impl PartialEq<[u8]> for RawDirEntry<'_> {
     }
 }
 
+impl PartialEq<OsStr> for RawDirEntry<'_> {
+    #[inline]
+    fn eq(&self, other: &OsStr) -> bool {
+        self.as_os_str() == other
+    }
+}
+
+impl PartialEq<Path> for RawDirEntry<'_> {
+    #[inline]
+    fn eq(&self, other: &Path) -> bool {
+        self.as_path() == other
+    }
+}
+
+impl PartialEq<CStr> for RawDirEntry<'_> {
+    #[inline]
+    fn eq(&self, other: &CStr) -> bool {
+        self.as_cstr() == other
+    }
+}
 impl<const N: usize> PartialEq<[u8; N]> for RawDirEntry<'_> {
     #[inline]
     fn eq(&self, other: &[u8; N]) -> bool {
@@ -61,17 +81,11 @@ impl AsRef<OsStr> for RawDirEntry<'_> {
     }
 }
 
-impl From<&RawDirEntry<'_>> for DirEntry {
-    #[inline]
-    fn from(dirent: &RawDirEntry<'_>) -> Self {
-        dirent.to_owned()
-    }
-}
-
 impl From<RawDirEntry<'_>> for DirEntry {
     #[inline]
     fn from(dirent: RawDirEntry<'_>) -> Self {
-        dirent.to_owned()
+        // Delegates to the blanket `From<&T> for DirEntry` impl (single conversion site).
+        (&dirent).into()
     }
 }
 
@@ -101,14 +115,7 @@ impl RawDirEntry<'_> {
     #[inline]
     #[must_use]
     pub fn to_owned(&self) -> DirEntry {
-        DirEntry {
-            path: self.path.into(),
-            inode: self.inode,
-            depth: self.depth,
-            file_type: self.file_type,
-            is_cached_traversable: self.is_cached_traversable.clone(),
-            file_name_index: self.file_name_index,
-        }
+        self.into()
     }
 }
 
@@ -116,10 +123,6 @@ impl DirEntryLike for RawDirEntry<'_> {
     #[inline]
     fn as_cstr(&self) -> &CStr {
         self.path
-    }
-    #[inline]
-    fn as_owned(&self) -> DirEntry {
-        self.to_owned()
     }
 
     #[inline]
@@ -147,11 +150,6 @@ impl DirEntryLike for DirEntry {
     #[inline]
     fn as_cstr(&self) -> &CStr {
         &self.path
-    }
-
-    #[inline]
-    fn as_owned(&self) -> DirEntry {
-        self.clone()
     }
 
     #[inline]

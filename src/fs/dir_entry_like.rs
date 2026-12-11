@@ -3,12 +3,13 @@ use crate::{DirEntryError, util};
 use chrono::{DateTime, Utc};
 use core::cell::Cell;
 use core::ffi::{CStr, c_char};
+use core::slice;
 use libc::{
     AT_FDCWD, AT_SYMLINK_NOFOLLOW, F_OK, R_OK, W_OK, X_OK, access, faccessat, free, fstatat, lstat,
     realpath, stat,
 };
 use std::ffi::OsStr;
-use std::os::fd::{AsRawFd, OwnedFd};
+use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::prelude::OsStrExt as _;
 use std::path::Path;
 
@@ -40,17 +41,16 @@ pub trait DirEntryLike: sealed::Sealed {
     fn as_cstr(&self) -> &CStr;
     fn file_type(&self) -> FileType;
     fn depth(&self) -> usize;
-    fn as_owned(&self) -> DirEntry;
     /// Checks if a symlink points to a traversible directory, caching the result.
     #[inline]
     fn check_symlink_traversablility(&self) -> bool {
-        self.check_symlink_traversibility_at::<OwnedFd>(None)
+        self.check_symlink_traversibility_at(None)
     }
 
     /// As [`Self::check_symlink_traversablility`], resolving relative to `opt_fd` when given
     /// (via `fstatat`), otherwise via `stat` on the full path.
     #[inline]
-    fn check_symlink_traversibility_at<T: AsRawFd>(&self, opt_fd: Option<&T>) -> bool {
+    fn check_symlink_traversibility_at(&self, opt_fd: Option<BorrowedFd>) -> bool {
         debug_assert!(
             self.file_type().is_symlink(),
             "we only expect symlinks to use this function(hence private)"
@@ -520,13 +520,6 @@ pub trait DirEntryLike: sealed::Sealed {
         .ok_or(DirEntryError::TimeError)
     }
 
-    // #[inline]
-    // pub fn join(&self, x: &CStr) -> Box<[u8]> {
-    //     use core::mem::MaybeUninit;
-    //     let first_path = self.as_bytes();
-    //     let total_len_needed = first_path.len() + x.count_bytes() + 1; // we need a null terminator and a slash.
-    //     let mut vecced: Vec<MaybeUninit<u8>> = Vec::with_capacity(total_len_needed);
-
     /**
     Gets file metadata using lstatat for a file relative to a directory file descriptor.
 
@@ -732,10 +725,7 @@ pub trait DirEntryLike: sealed::Sealed {
         let len = self.len() - self.file_name_index();
         /*SAFETY:
         `file_name_index` returns a valid index within `bytes` bounds */
-        unsafe {
-            core::slice::from_raw_parts(self.file_name_ptr().cast(), len)
-            // Rearranged to make const compatible(identical assembly to previous version but wasnt const)
-        }
+        unsafe { slice::from_raw_parts(self.file_name_ptr().cast(), len) }
     }
 
     #[inline]
@@ -804,7 +794,7 @@ pub trait DirEntryLike: sealed::Sealed {
 
     */
     #[inline]
-    fn get_statat<T: AsRawFd>(&self, fd: &T) -> fs::Result<stat> {
+    fn get_statat(&self, fd: BorrowedFd<'_>) -> fs::Result<stat> {
         stat_syscall!(fstatat, fd, self.file_name_ptr(), 0)
     }
 
@@ -1094,7 +1084,7 @@ pub trait DirEntryLike: sealed::Sealed {
         The slice from this index includes the terminating null byte
         `bytes` contains no interior null bytes before the terminator*/
         unsafe {
-            CStr::from_bytes_with_nul_unchecked(core::slice::from_raw_parts(
+            CStr::from_bytes_with_nul_unchecked(slice::from_raw_parts(
                 self.file_name_ptr().cast(),
                 len,
             ))
@@ -1156,4 +1146,19 @@ pub trait DirEntryLike: sealed::Sealed {
 
     /// Returns the length of the base path (eg /home/user/ is 6 '/home/') and '/' is 0
     fn file_name_index(&self) -> usize;
+}
+
+impl<T: DirEntryLike> From<&T> for DirEntry {
+    #[inline]
+    fn from(entry: &T) -> Self {
+        Self {
+            path: entry.as_cstr().into(),
+            inode: entry.ino(),
+            #[allow(clippy::cast_possible_truncation, reason = "depth fits in u32")]
+            depth: entry.depth() as u32,
+            file_type: entry.file_type(),
+            is_cached_traversable: Cell::new(entry.traversable_cache().get()),
+            file_name_index: entry.file_name_index(),
+        }
+    }
 }

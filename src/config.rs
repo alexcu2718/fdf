@@ -6,7 +6,7 @@ use core::num::NonZeroU32;
 use core::ops::Deref;
 use core::time::Duration;
 use regex::bytes::{Regex, RegexBuilder};
-use std::os::fd::AsRawFd;
+use std::os::fd::{AsFd, AsRawFd};
 use std::time::UNIX_EPOCH;
 use thread_local::ThreadLocal;
 pub struct TLSRegex {
@@ -365,9 +365,9 @@ impl SearchConfig {
     #[inline]
     #[must_use]
     #[allow(clippy::cast_sign_loss)] // Sign loss does not matter here
-    pub(crate) fn matches_size_at<T: AsRawFd>(
+    pub(crate) fn matches_size_at<D: DirEntryLike, T: AsRawFd + AsFd>(
         &self,
-        entry: &impl DirEntryLike,
+        entry: &D,
         opt_fd: Option<&T>,
     ) -> bool {
         let Some(filter_size) = self.size_filter else {
@@ -397,7 +397,7 @@ impl SearchConfig {
                         })
                 },
                 |fd| {
-                    entry.get_statat(fd).is_ok_and(|statted| {
+                    entry.get_statat(fd.as_fd()).is_ok_and(|statted| {
                         FileType::from_stat(&statted).is_regular_file()
                             && filter_size.is_within_size(statted.st_size as _)
                     })
@@ -476,9 +476,9 @@ impl SearchConfig {
 
     #[inline]
     #[must_use]
-    pub(crate) fn matches_time_at<T: AsRawFd>(
+    pub(crate) fn matches_time_at<D: DirEntryLike, T: AsRawFd>(
         &self,
-        entry: &impl DirEntryLike,
+        entry: &D,
         opt_fd: Option<&T>,
     ) -> bool {
         let Some(time_filter) = self.time_filter else {

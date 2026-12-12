@@ -41,6 +41,7 @@ impl AsFd for Metadata<'_> {
 }
 
 impl Metadata<'_> {
+    const FAST_PATH: usize = 256;
     #[inline]
     #[expect(clippy::indexing_slicing, reason = "panic free")]
     fn new<T: DirEntryLike>(spath: &T, fd: BorrowedFd) -> Self {
@@ -53,10 +54,10 @@ impl Metadata<'_> {
         with no negligible affect otherwise
         */
         let len = path.len();
-        const FAST_PATH_DIRENT_LENGTH: usize = 256;
-        let total_capacity = len + FAST_PATH_DIRENT_LENGTH + needs_slash;
+        let total_capacity = len + Self::FAST_PATH + needs_slash;
 
         let mut buffer: Vec<MaybeUninit<u8>> = Vec::with_capacity(total_capacity);
+
         // SAFETY: we immediately write the bytes we read from and later overwrite filename bytes.
         // The memory remains uninitialised though but we track capacity via its len, as len==capacity.
         unsafe { buffer.set_len(total_capacity) };
@@ -88,9 +89,11 @@ impl Metadata<'_> {
 
     The old contents of `storage` are discarded (`Vec::clear`, a no-op for `MaybeUninit<u8>`),
     and the new base path is written over the existing allocation. When `storage`'s capacity is
-    already at least `path.len() + FAST_PATH_DIRENT_LENGTH` (the bound every buffer is sized to
-    by [`Self::new`]), this is allocation-free; otherwise it is grown exactly as it would have
-    been if built fresh.
+    already at least `path.len() + FAST_PATH`, this is allocation-free; otherwise
+    it is grown via `Vec::reserve_exact` rather than `Vec::reserve`, since `storage` is typically
+    an *inherited* buffer (reclaimed from a previous, unrelated directory) that may already carry
+    a sizeable capacity of its own — amortised (doubling) growth on top of that would waste
+    memory for a size we don't expect to need again, so we only grow by exactly what's required.
     */
     #[inline]
     #[expect(clippy::indexing_slicing, reason = "panic free")]
@@ -102,14 +105,20 @@ impl Metadata<'_> {
         let path = spath.as_bytes();
         let needs_slash = usize::from(path != b"/");
         let len = path.len();
-        const FAST_PATH_DIRENT_LENGTH: usize = 256;
-        let total_capacity = len + FAST_PATH_DIRENT_LENGTH + needs_slash;
+        #[allow(clippy::integer_division, clippy::integer_division_remainder_used)]
+        // The value 4 is heuristically chosen, as there is no perfect value.
+        // Tuning this value turned 1700 allocations in heaptrack into a total of 70... (for this specific code path)
+        let total_capacity = len + Self::FAST_PATH / 4 + needs_slash;
 
         // Drop the previous contents but keep the allocation, then only grow it (cold path)
         // if the new base path doesn't already fit in what's left over from last time.
         buffer.clear();
         if util::unlikely(buffer.capacity() < total_capacity) {
-            buffer.reserve(total_capacity - buffer.len());
+            // `reserve_exact`, not `reserve`: `buffer` is an inherited allocation that may
+            // already be sizeable (from a much longer base path seen earlier), so amortised
+            // (doubling) growth here could waste a lot of memory for headroom we don't expect
+            // to need again; grow by exactly what this directory requires instead.
+            buffer.reserve_exact(total_capacity - buffer.len());
         }
         // SAFETY: the capacity check/reserve above guarantees at least `total_capacity`
         // elements are available; we immediately write the path+slash bytes below, same as
@@ -128,7 +137,6 @@ impl Metadata<'_> {
         Self {
             buffer,
             file_index: len + needs_slash,
-
             depth: spath.depth() as u32,
             // SAFETY: It is always a valid fd and this struct is ONLY EVER DROPPED when the main struct its part of is dropped.
             fd: unsafe { BorrowedFd::borrow_raw(fd.as_raw_fd()) },

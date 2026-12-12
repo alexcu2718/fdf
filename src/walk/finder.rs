@@ -1,12 +1,13 @@
 use crate::{
     DirEntryError, SearchConfig, SearchConfigError, TraversalError,
-    fs::{DirEntry, FileType},
+    fs::{DirEntry, DirEntryLike, DirStream as _, FileType},
     util::PrinterBuilder,
-    walk::{DirEntryFilter, FilterType, finder_builder::FinderBuilder},
+    walk::finder_builder::FinderBuilder,
 };
 use core::{
     ffi::CStr,
     mem,
+    mem::MaybeUninit,
     num::{NonZeroU32, NonZeroUsize},
     ops::Deref,
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -15,6 +16,7 @@ use crossbeam_channel::{Receiver, SendError, Sender, bounded};
 use crossbeam_deque::{Injector, Steal, Stealer, Worker};
 use dashmap::DashSet;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
+use libc::{F_OK, faccessat};
 use std::os::fd::{AsRawFd as _, BorrowedFd};
 use std::{
     ffi::OsStr,
@@ -39,10 +41,6 @@ pub struct Finder {
     pub(crate) root: Box<OsStr>,
     /// Configuration for search criteria and filtering options
     pub(crate) search_config: SearchConfig,
-    /// Optional custom filter function for advanced entry filtering
-    pub(crate) custom_filter: Option<DirEntryFilter>,
-    /// Internal filter logic combining all filtering criteria
-    pub(crate) file_filter: FilterType,
     /// Filesystem device ID for same-filesystem constraint (optional)
     pub(crate) starting_filesystem: Option<u64>,
     /// Cache for (device, inode) pairs to prevent duplicate traversal with symlinks
@@ -289,9 +287,9 @@ impl Finder {
     Checks if an entry should be ignored based on path matching and gitignore rules.
     */
     #[inline]
-    fn should_ignore_entry(
+    fn should_ignore_entry<T: DirEntryLike>(
         &self,
-        entry: &DirEntry,
+        entry: &T,
         ignore_ctx: Option<&IgnoreContext>,
         traverse: bool,
     ) -> bool {
@@ -364,6 +362,10 @@ impl Finder {
 
             thread::spawn(move || {
                 let mut batch_sender = BatchSender::new(sender_shared, RESULT_BATCH_LIMIT);
+                // Per-worker path-buffer slot: reclaimed from one directory via
+                // `DirIter::to_raw_storage` and reused for the next, so the allocation is
+                // amortised across every directory this thread visits.
+                let mut dir_storage: Option<Vec<MaybeUninit<u8>>> = None;
 
                 let local_stealers: Vec<_> = stealers_pool
                     .iter()
@@ -396,7 +398,12 @@ impl Finder {
                         shutdown_flag: &shutdown_flag_shared,
                     };
 
-                    finder_shared.process_directory(work_item, &mut batch_sender, &ctx);
+                    finder_shared.process_directory(
+                        work_item,
+                        &mut batch_sender,
+                        &ctx,
+                        &mut dir_storage,
+                    );
                 }
             });
         }
@@ -429,20 +436,21 @@ impl Finder {
 
     /// Determines if a directory should be sent through the channel
     #[inline]
-    fn should_send_dir(&self, dir: &DirEntry) -> bool {
+    fn should_send_dir<T: DirEntryLike>(&self, dir: &T) -> bool {
+        // use a placeholder type since it doesnt matter
         dir.depth() != 0 && self.file_filter(dir, None)
         // Don't send root
     }
 
     /// Determines if a directory should be traversed and caches the result
     #[inline]
-    fn should_traverse(&self, dir: &DirEntry, opt_fd: Option<BorrowedFd>) -> bool {
-        match (dir.file_type, self.is_following_symlinks()) {
+    fn should_traverse<T: DirEntryLike>(&self, dir: &T, opt_fd: Option<BorrowedFd>) -> bool {
+        match (dir.file_type(), self.is_following_symlinks()) {
             // Regular directory - always traversable
             (FileType::Directory, _) => true,
 
             // Symlink - follow only if enabled and it points to a directory (result is cached)
-            (FileType::Symlink, true) => dir.check_symlink_traversibility_at(opt_fd.as_ref()),
+            (FileType::Symlink, true) => dir.check_symlink_traversibility_at(opt_fd),
 
             // Everything else, including symlinks we don't follow
             _ => false,
@@ -450,21 +458,37 @@ impl Finder {
     }
     /// Filters out hidden files if configured to do so
     #[inline]
-    const fn keep_hidden(&self, dir: &DirEntry) -> bool {
+    fn keep_hidden<T: DirEntryLike>(&self, dir: &T) -> bool {
         !self.search_config.hide_hidden || !dir.is_hidden()
         // Some efficient boolean short circuits here to avoid checking
     }
 
+    /// Applies the configured search-criteria filters (extension, path, type, size, time) to
+    /// an entry. Generic over [`DirEntryLike`] so it can run on borrowed entries before any
+    /// allocation of an owned [`DirEntry`] takes place.
+    #[inline]
+    fn matches_filters<T: DirEntryLike>(&self, dir: &T, opt_fd: Option<BorrowedFd>) -> bool {
+        // arrange the filters by order of costliness
+        self.search_config.matches_extension(&dir.file_name())
+            && self
+                .search_config
+                .matches_path(dir, !self.search_config.file_name_only)
+            && self.search_config.matches_type_at(dir, opt_fd.as_ref())
+            && self.search_config.matches_size_at(dir, opt_fd.as_ref())
+            && self.search_config.matches_time_at(dir, opt_fd.as_ref())
+    }
+
     /// Applies custom file filtering logic
     #[inline]
-    fn file_filter(&self, dir: &DirEntry, opt_fd: Option<BorrowedFd>) -> bool {
-        (self.file_filter)(&self.search_config, dir, self.custom_filter, opt_fd)
+    fn file_filter<T: DirEntryLike>(&self, dir: &T, opt_fd: Option<BorrowedFd<'_>>) -> bool {
+        self.matches_filters(dir, opt_fd)
     }
 
     #[inline]
     fn check_exists(filedes: BorrowedFd, filename: &CStr) -> bool {
         // SAFETY: null terminated
-        unsafe { libc::faccessat(filedes.as_raw_fd(), filename.as_ptr(), libc::F_OK, 0) == 0 }
+
+        unsafe { faccessat(filedes.as_raw_fd(), filename.as_ptr(), F_OK, 0) == 0 }
     }
 
     #[inline]
@@ -518,16 +542,12 @@ impl Finder {
     }
 
     #[inline]
-    fn build_ignore_context(
-        dir: &DirEntry,
+    fn build_ignore_context<T: DirEntryLike>(
+        dir: &T,
         filedes: BorrowedFd,
         mparent: Option<Arc<IgnoreContext>>,
     ) -> Option<Arc<IgnoreContext>> {
-        debug_assert!(
-            dir.is_traversable(),
-            "we expect this entry to be traversable"
-        );
-
+        debug_assert!(dir.is_dir() || dir.is_symlink(), "");
         let parent = mparent?;
         let repo_active = parent.repo_active || Self::has_git_dir(filedes);
 
@@ -550,7 +570,12 @@ impl Finder {
         self.search_config.depth
     }
     #[inline]
-    fn is_gitignored(&self, dir: &DirEntry, mctx: Option<&IgnoreContext>, is_dir: bool) -> bool {
+    fn is_gitignored<T: DirEntryLike>(
+        &self,
+        dir: &T,
+        mctx: Option<&IgnoreContext>,
+        is_dir: bool,
+    ) -> bool {
         // If ctx is Some, gitignore is enabled.
         let Some(ctx) = mctx else {
             return false;
@@ -571,7 +596,7 @@ impl Finder {
         // (ignore or whitelist) result wins, like git's precedence rules.
         while let Some(n) = node {
             if let Some(matcher) = n.matcher.as_deref() {
-                let matched = matcher.matched(dir, is_dir);
+                let matched = matcher.matched(dir.as_path(), is_dir);
                 if matched.is_whitelist() {
                     return false;
                 }
@@ -595,7 +620,7 @@ impl Finder {
     #[allow(clippy::cast_sign_loss)]
     #[allow(unfulfilled_lint_expectations)] // for systems with 32bit `st_dev`
     #[allow(unused)] // fix a bug in rust-analyzer TODO check if this can be removed. (buggy on only THIS system ffs)
-    fn directory_or_symlink_filter(&self, dir: &DirEntry) -> bool {
+    fn directory_or_symlink_filter<T: DirEntryLike>(&self, dir: &T) -> bool {
         let inode_cache = self.inode_cache.as_ref();
         let start_fs = self.starting_filesystem;
 
@@ -621,28 +646,29 @@ impl Finder {
             // Fast path: no stat at all when there's nothing to check
             FileType::Directory => (inode_cache.is_none() && start_fs.is_none()) || passes(true),
             // Symlinks only matter when following; they must resolve to a directory
-            FileType::Symlink if inode_cache.is_some() => {
-                debug_assert!(self.is_following_symlinks(), "debug");
-                passes(false)
-            }
+            FileType::Symlink if inode_cache.is_some() => passes(false),
+
             _ => false,
         }
     }
     #[inline]
-    fn matches_ignore_path(&self, dir: &DirEntry) -> bool {
-        self.search_config.matches_ignore_path(dir.as_ref())
+    fn matches_ignore_path<T: DirEntryLike>(&self, dir: &T) -> bool {
+        self.search_config.matches_ignore_path(dir.as_bytes())
     }
 
     #[inline]
-    fn handle_depth_limit(
+    fn handle_depth_limit<T: DirEntryLike>(
         &self,
-        dir: &DirEntry,
+        dir: &T,
         should_send: bool,
         sender: &mut BatchSender,
         ctx: &WorkerContext<'_>,
     ) -> bool {
-        if self.depth().is_some_and(|depth| dir.depth >= depth.get()) {
-            if should_send && sender.send(dir.clone()).is_err() {
+        if self
+            .depth()
+            .is_some_and(|depth| dir.depth() >= depth.get() as _)
+        {
+            if should_send && sender.send(dir.into()).is_err() {
                 ctx.signal_shutdown()
             } // Cloning costs very little here.
             return false; // Depth limit reached, stop processing
@@ -655,6 +681,12 @@ impl Finder {
     This method uses a work-queue traversal with worker threads to process
     directories in parallel.
 
+    `storage` is a per-worker-thread slot holding the path buffer reclaimed (via
+    [`DirIter::to_raw_storage`](crate::fs::DirIter::to_raw_storage)) from the directory this
+    thread processed previously. When present it is handed to `read_direntries_with_storage!`
+    for this directory instead of letting a fresh buffer be allocated, and is refilled with
+    this call's own buffer before returning, so the allocation is amortised across every
+    directory a given worker thread visits rather than repeated per directory.
     */
     #[inline]
     fn process_directory(
@@ -662,6 +694,7 @@ impl Finder {
         work_item: WorkItem,
         sender: &mut BatchSender,
         ctx: &WorkerContext<'_>,
+        storage: &mut Option<Vec<MaybeUninit<u8>>>,
     ) {
         let (dir, parent_ignore_ctx): (DirEntry, _) = work_item.get_context(); // ensure types stay in right order.
         debug_assert!(dir.is_traversable(), "dev test");
@@ -680,7 +713,13 @@ impl Finder {
         // On Linux/Android/Solaris/Illumos/etc, use getdents
         // on MacOS/FreeBSD, use getdirentries(64)
         // Otherwise use readdir
-        let entries = match read_direntries!(dir) {
+        //
+        // Reuse the buffer reclaimed from the last directory this worker processed when one is
+        // available, instead of always allocating a fresh one.
+        let mut entries = match storage.take().map_or_else(
+            || read_direntries!(dir),
+            |buf| read_direntries_with_storage!(dir, buf),
+        ) {
             Ok(iter) => iter,
             Err(err) => {
                 // indicated with a cold annotation
@@ -691,7 +730,7 @@ impl Finder {
 
         // SAFETY: `fd` stays valid for the loop body since `entries` (and its owned fd) outlives it;
         // constructing the `BorrowedFd` this way (instead of borrowing `entries.fd` directly) avoids
-        // holding a borrow of `entries` across the `for entry in entries` move below.
+        // holding a borrow of `entries` across the raw-pointer loop below.
         let fd = unsafe { BorrowedFd::borrow_raw(entries.as_raw_fd()) };
         let opt_fd = Some(fd); //dirty hack, need to revisit my approach
 
@@ -699,28 +738,52 @@ impl Finder {
         // Unfortunately queueing file descriptors will fail once file descriptors go past ulimit
         let current_ignore_ctx = Self::build_ignore_context(&dir, fd, parent_ignore_ctx);
 
-        for entry in entries {
+        // Drive the raw stream directly (`DirStream::next_pointer` + `Metadata::construct_raw_direntry`)
+        // instead of the `Iterator` impl (which always allocates an owned `DirEntry`). This builds a
+        // borrowed `RawDirEntry` per entry, so entries dropped by `keep_hidden`/`should_ignore_entry`
+        // cost no allocation; only entries we actually enqueue or send pay for `.into()`.
+
+        // Set when the loop below needs to abort processing early (shutdown requested), so the
+        // early `return` can happen *after* the buffer is reclaimed into `storage` below.
+        let mut should_abort = false;
+
+        while let Some(drnt) = entries.fd.next_pointer() {
+            skip_dot_or_dot_dot_entries!(drnt, continue);
+            let entry = entries.meta.construct_raw_direntry(drnt);
+
+            let traversable = self.should_traverse(&entry, opt_fd);
+
             if !self.keep_hidden(&entry)
-                || self.should_ignore_entry(
-                    &entry,
-                    current_ignore_ctx.as_deref(),
-                    self.should_traverse(&entry, opt_fd),
-                )
+                || self.should_ignore_entry(&entry, current_ignore_ctx.as_deref(), traversable)
+                || (!traversable && !self.file_filter(&entry, opt_fd))
             {
                 continue;
             }
 
-            if self.should_traverse(&entry, opt_fd) {
-                if !ctx.enqueue_dir(entry, current_ignore_ctx.as_ref()) {
-                    return;
+            // Single conversion/allocation site, shared by both the traverse and send paths.
+            let owned: DirEntry = entry.into();
+            if traversable {
+                if !ctx.enqueue_dir(owned, current_ignore_ctx.as_ref()) {
+                    should_abort = true;
+                    break;
                 }
                 continue;
             }
 
-            if self.file_filter(&entry, opt_fd) && sender.send(entry).is_err() {
+            if sender.send(owned).is_err() {
                 ctx.signal_shutdown();
-                return;
+                should_abort = true;
+                break;
             }
+        }
+
+        // Reclaim this directory's buffer for the next one this worker thread processes,
+        // regardless of how the loop above ended (`fd`/`opt_fd` are raw-fd copies, not borrows
+        // of `entries`, so this is the last use of `entries` either way).
+        *storage = Some(entries.to_raw_storage());
+
+        if should_abort {
+            return;
         }
 
         // Checking if we should send directories

@@ -8,22 +8,21 @@ pub use memchr_derivations::memrchr;
 pub use unique::Unique;
 #[cfg(any(target_os = "linux", target_os = "android", has_d_namlen))]
 pub use utils::dirent_const_time_strlen;
-#[cfg(any(
-    target_os = "linux",
-    target_os = "android",
-    target_os = "openbsd",
-    target_os = "netbsd",
-    target_os = "illumos",
-    target_os = "solaris"
-))]
-pub use utils::getdents64;
-#[cfg(any(target_os = "macos", target_os = "freebsd"))]
-pub use utils::getdirentries64;
-
-#[cfg(all(target_os = "macos", target_pointer_width = "64"))]
-pub(crate) use utils::openat_nocancel;
 
 pub use utils::dirent_name_length;
 pub(crate) use utils::unlikely;
 
 pub use printer::PrinterBuilder;
+
+#[inline]
+#[must_use]
+/// stupid internal helper with few use cases.
+pub(crate) fn _file_name_index(path: &[u8]) -> usize {
+    // the entries going into this are filepaths, therefore they must have length 1
+    if unlikely(path.len() == 1) {
+        return 0;
+    }
+    debug_assert!(!path.is_empty(), "should never be empty");
+    debug_assert!(!path.ends_with(b"/"), "file path ends with a slash!"); //debug asserts for development
+    memrchr(b'/', path).map_or(1, |pos| pos + 1)
+}

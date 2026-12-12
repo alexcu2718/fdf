@@ -6,6 +6,7 @@ use fdf::walk::Finder;
 use fdf::{
     SearchConfigError, TraversalError,
     filters::{FileTypeFilter, SizeFilter, TimeFilter},
+    fs::DirEntryLike as _,
 };
 use std::env;
 use std::ffi::OsString;

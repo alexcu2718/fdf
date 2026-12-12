@@ -12,7 +12,7 @@ mod tests {
     #![allow(unused_imports)]
     use super::*;
     use crate::filters::{SizeFilter, TimeFilter};
-    use crate::fs::{DirEntry, FileType};
+    use crate::fs::{DirEntry, DirEntryLike, FileType};
     use crate::walk::Finder;
     use chrono::{Duration as ChronoDuration, Utc};
     use env_home::env_home_dir;

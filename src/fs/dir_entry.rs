@@ -78,7 +78,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
 */
 
-use crate::fs::{DirEntryLike as _, FileType, Result};
+use crate::fs::{DirEntryLike as _, FileType, RawDirEntry, Result};
 use crate::{DirEntryError, util};
 use core::cell::Cell;
 use core::ffi::CStr;
@@ -216,8 +216,22 @@ impl AsRef<OsStr> for DirEntry {
 
 impl<'drnt> From<&'drnt DirEntry> for &'drnt CStr {
     #[inline]
-    fn from(entry: &'drnt DirEntry) -> &'drnt CStr {
+    fn from(entry: &'drnt DirEntry) -> Self {
         &entry.path
+    }
+}
+
+impl<'drnt> From<&'drnt DirEntry> for RawDirEntry<'drnt> {
+    #[inline]
+    fn from(entry: &'drnt DirEntry) -> Self {
+        Self {
+            path: entry.as_cstr(),
+            depth: entry.depth,
+            inode: entry.inode,
+            file_type: entry.file_type(),
+            is_cached_traversable: entry.is_cached_traversable.clone(),
+            file_name_index: entry.file_name_index,
+        }
     }
 }
 
@@ -284,7 +298,7 @@ impl AsRef<Path> for DirEntry {
 impl fmt::Debug for DirEntry {
     #[allow(clippy::missing_inline_in_public_items)]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Dirent")
+        f.debug_struct("DirEntry")
             .field("path", &self.to_string_lossy())
             .field("file_name", &String::from_utf8_lossy(self.file_name()))
             .field("depth", &self.depth)

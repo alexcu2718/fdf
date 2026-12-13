@@ -285,9 +285,7 @@ impl Metadata<'_> {
     Returns the directory path this iterator was created for (including its trailing `/`,
     or just `/` for the root) as a NUL-terminated `&CStr`.
 
-    Reuses the shared path buffer instead of allocating: `buffer[..file_index]` already holds
-    the base path plus its separator, written once in [`Self::finish`] and never touched again
-    by [`Self::copy_dname`], so this only needs to stamp a NUL right after it — the first byte
+    This only needs to stamp a NUL right after it — the first byte
     of the very scratch area the next `copy_dname` call would overwrite anyway, so nothing of
     value is lost by writing to it here. Takes `&mut self` because of that write, the same as
     `copy_dname`.

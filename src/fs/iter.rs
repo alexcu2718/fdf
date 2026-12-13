@@ -114,11 +114,8 @@ impl Metadata<'_> {
         // if the new base path doesn't already fit in what's left over from last time.
         buffer.clear();
         if util::unlikely(buffer.capacity() < total_capacity) {
-            // `reserve_exact`, not `reserve`: `buffer` is an inherited allocation that may
-            // already be sizeable (from a much longer base path seen earlier), so amortised
-            // (doubling) growth here could waste a lot of memory for headroom we don't expect
-            // to need again; grow by exactly what this directory requires instead.
-            buffer.reserve_exact(total_capacity - buffer.len());
+            // Let the allocator round up for us, this gives very few reallocations in practice
+            buffer.reserve(total_capacity - buffer.len());
         }
         // SAFETY: the capacity check/reserve above guarantees at least `total_capacity`
         // elements are available; we immediately write the path+slash bytes below, same as

@@ -83,6 +83,7 @@ use crate::{DirEntryError, util};
 use core::cell::Cell;
 use core::ffi::CStr;
 use core::fmt;
+use core::ops::Deref;
 use libc::{lstat, stat};
 #[allow(unused)]
 use std::os::fd::{AsFd as _, AsRawFd, FromRawFd as _, OwnedFd};
@@ -170,11 +171,11 @@ pub struct DirEntry {
 
 // TODO add extra metadata from stat calls if available to avoid doing, ie like st_mode etc.
 
-impl core::ops::Deref for DirEntry {
+impl Deref for DirEntry {
     type Target = [u8];
 
     #[inline]
-    fn deref(&self) -> &[u8] {
+    fn deref(&self) -> &Self::Target {
         self.as_bytes()
     }
 }
@@ -217,7 +218,7 @@ impl AsRef<OsStr> for DirEntry {
 impl<'drnt> From<&'drnt DirEntry> for &'drnt CStr {
     #[inline]
     fn from(entry: &'drnt DirEntry) -> Self {
-        &entry.path
+        entry.as_cstr()
     }
 }
 
@@ -404,7 +405,7 @@ impl DirEntry {
 impl DirEntryLike for DirEntry {
     #[inline]
     fn as_cstr(&self) -> &CStr {
-        &self.path
+        self.path.as_ref()
     }
 
     #[inline]

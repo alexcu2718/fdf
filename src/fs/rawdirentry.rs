@@ -23,7 +23,7 @@ impl Deref for RawDirEntry<'_> {
     type Target = [u8];
 
     #[inline]
-    fn deref(&self) -> &[u8] {
+    fn deref(&self) -> &Self::Target {
         self.as_bytes()
     }
 }
@@ -84,8 +84,14 @@ impl AsRef<OsStr> for RawDirEntry<'_> {
 impl From<RawDirEntry<'_>> for DirEntry {
     #[inline]
     fn from(dirent: RawDirEntry<'_>) -> Self {
-        // Delegates to the blanket `From<&T> for DirEntry` impl (single conversion site).
-        (&dirent).into()
+        Self {
+            path: dirent.as_cstr().into(),
+            inode: dirent.ino(),
+            depth: dirent.depth,
+            file_type: dirent.file_type(),
+            file_name_index: dirent.file_name_index(),
+            is_cached_traversable: dirent.is_cached_traversable,
+        }
     }
 }
 

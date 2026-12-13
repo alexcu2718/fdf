@@ -1,4 +1,6 @@
-use crate::fs::{self, AT_EACCESS, DirEntry, DirStream as _, FileType, ReadDir, Result, unix};
+use crate::fs::{
+    self, AT_EACCESS, DirEntry, DirStream as _, FileType, RawDirEntry, ReadDir, Result, unix,
+};
 use crate::{DirEntryError, util};
 use chrono::{DateTime, Utc};
 use core::cell::Cell;
@@ -52,13 +54,17 @@ impl sealed::Sealed for DirEntry {
         &self.is_cached_traversable
     }
 }
-impl sealed::Sealed for fs::RawDirEntry<'_> {
+impl sealed::Sealed for RawDirEntry<'_> {
     #[inline]
     fn traversable_cache(&self) -> &Cell<Option<bool>> {
         &self.is_cached_traversable
     }
 }
 
+/// Common interface shared by [`DirEntry`]/[`RawDirEntry`].
+///
+/// Exposes the raw path bytes (via `Deref`/`AsRef`) plus metadata such as file type and depth,
+/// so generic traversal/filtering code can operate over either representation.
 pub trait DirEntryLike:
     sealed::Sealed
     + Deref<Target = [u8]>
@@ -71,8 +77,17 @@ pub trait DirEntryLike:
     + PartialEq<OsStr>
     + PartialEq<Path>
 {
+    /// Returns the entry's full path as a NUL-terminated `CStr`.
+    /// Used for passing the path directly to libc syscalls (e.g. `stat`, `fstatat`)
+    /// without an extra allocation/conversion.
     fn as_cstr(&self) -> &CStr;
+    /// Returns the kind of file this entry refers to (regular file, directory, symlink, etc).
+    /// Cheap accessor backed by a value computed when the entry was read (e.g. from `d_type`).
+    /// Used throughout traversal/filtering to decide how to recurse or whether an entry matches.
     fn file_type(&self) -> FileType;
+    /// Returns how many directory levels deep this entry is relative to the search root.
+    /// The root's direct children are at depth `1` (implementation-dependent base case).
+    /// Used to enforce `--max-depth`/`--min-depth` style traversal limits.
     fn depth(&self) -> usize;
     /// Checks if a symlink points to a traversible directory, caching the result.
     #[inline]
@@ -813,6 +828,7 @@ pub trait DirEntryLike:
         unsafe { slice::from_raw_parts(self.file_name_ptr().cast(), len) }
     }
 
+    /// Returns a raw pointer to the NUL-terminated path, for passing straight into libc calls.
     #[inline]
     fn as_ptr(&self) -> *const c_char {
         self.as_cstr().as_ptr()
@@ -829,6 +845,7 @@ pub trait DirEntryLike:
         }
     }
 
+    /// Returns the entry's path as a byte slice, excluding the trailing NUL terminator.
     #[inline]
     fn as_bytes(&self) -> &[u8] {
         self.as_cstr().to_bytes()
@@ -1196,6 +1213,8 @@ pub trait DirEntryLike:
         }
     }
 
+    /// Returns the inode number of this entry.
+    /// Populated when the entry was read (e.g. from `d_ino`/`stat`), so this is a cheap accessor
     fn ino(&self) -> u64;
 
     /**

@@ -8,7 +8,7 @@ use crate::{
 use core::{
     cell::Cell, ffi::CStr, hint::assert_unchecked, marker::PhantomData, mem::MaybeUninit, slice,
 };
-use libc::{AT_SYMLINK_FOLLOW, AT_SYMLINK_NOFOLLOW, fstatat, stat};
+use libc::{AT_SYMLINK_NOFOLLOW, fstatat, stat};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
 /**
  Bookmarked path-construction state shared by every directory iterator.
@@ -151,22 +151,69 @@ impl Metadata<'_> {
         stat_syscall!(fstatat,self,drnt.d_name(),AT_SYMLINK_NOFOLLOW,FileType::Unknown)
     }
 
-    /// Gets file metadata for the given `dirent64`, without following symbolic links.
-    ///
-    /// # Errors
-    /// Returns `DirEntryError::IOError` if the stat operation fails.
+    /**
+    Gets file metadata for the given `dirent64`, without following symbolic links.
+    following symbolic links.
+
+    # Errors
+    Returns `DirEntryError::IOError` if the stat operation fails.
+
+    # Examples
+
+    Exercises both [`Self::get_stat`] and [`Self::get_lstat`] against a symlink, showing that
+    the former reports the link itself while the latter reports its target:
+
+    ```
+    use fdf::fs::{DirEntry, DirEntryLike as _, DirStream as _, FileType};
+    use std::fs::{self, File};
+    use std::os::unix::fs::symlink;
+
+    let temp_dir = std::env::temp_dir().join("test_diriter_get_stat_get_lstat");
+    let _=fs::remove_dir_all(&temp_dir);
+    fs::create_dir(&temp_dir).unwrap();
+    File::create(temp_dir.join("file1.txt")).unwrap();
+    symlink(temp_dir.join("file1.txt"), temp_dir.join("link1")).unwrap();
+
+    let dir = DirEntry::new(&temp_dir).unwrap();
+    let mut iter = dir.readdir().unwrap();
+
+    let mut checked = false;
+    while let Some(drnt) = iter.fd.next_pointer() {
+        // Not null terminated, cheap to check before doing any syscalls.
+        if unsafe { drnt.d_name_slice() } != b"link1" {
+            continue;
+        }
+
+        // `get_stat` does not follow symlinks, so the link itself is reported.
+        let st = iter.meta.get_stat(drnt).unwrap();
+        assert!(FileType::from(&st).is_symlink());
+
+        // `get_lstat` follows symlinks, so the link's target is reported instead.
+        let lst = iter.meta.get_lstat(drnt).unwrap();
+        assert!(FileType::from(&lst).is_regular_file());
+        checked = true;
+    }
+
+    assert!(checked);
+    fs::remove_dir_all(&temp_dir).unwrap();
+    ```
+    */
     #[inline]
     pub fn get_stat(&self, drnt: &Unique<dirent64>) -> fs::Result<stat> {
         stat_syscall!(fstatat, self, drnt.d_name(), AT_SYMLINK_NOFOLLOW)
     }
 
-    /// Gets file metadata for the given `dirent64`, following symbolic links.
-    ///
-    /// # Errors
-    /// Returns `DirEntryError::IOError` if the stat operation fails.
+    /**
+    Gets file metadata for the given `dirent64`,  following symbolic links.
+
+    # Errors
+    Returns `DirEntryError::IOError` if the stat operation fails.
+
+    See [`Self::get_stat`]'s docs for an example exercising both methods together.
+    */
     #[inline]
     pub fn get_lstat(&self, drnt: &Unique<dirent64>) -> fs::Result<stat> {
-        stat_syscall!(fstatat, self, drnt.d_name(), AT_SYMLINK_FOLLOW)
+        stat_syscall!(fstatat, self, drnt.d_name(), 0)
     }
 
     #[must_use]
@@ -308,6 +355,50 @@ impl Metadata<'_> {
     The returned [`RawDirEntry`] borrows its path from `self`'s shared buffer rather than
     allocating, which is cheaper when the entry doesn't need to outlive the next call into this
     `Metadata` (the buffer is overwritten on every call, see [`Self::copy_dname`]).
+
+    # Examples
+
+    Because the returned [`RawDirEntry`] borrows `self` (`iter.meta`) mutably, it must be
+    consumed (e.g. inspected or promoted via [`RawDirEntry::to_owned`]) before the next call to
+    [`Self::construct_raw_direntry`]/[`Self::construct_direntry`] can run — the same borrow this
+    pattern uses in [`DirIter::get_next_entry`]'s docs, except here each entry stays borrowed
+    instead of being copied out:
+
+    ```
+    use fdf::fs::{DirEntry, DirEntryLike as _, DirStream as _};
+    use std::fs::{self, File};
+
+    let temp_dir = std::env::temp_dir().join("test_construct_raw_direntry");
+    fs::create_dir(&temp_dir).unwrap();
+    File::create(temp_dir.join("file1.txt")).unwrap();
+
+    let dir = DirEntry::new(&temp_dir).unwrap();
+    let mut iter = dir.readdir().unwrap();
+
+    let mut seen = false;
+    // `iter.fd.next_pointer()` borrows only `fd`, leaving `iter.meta` free to borrow below.
+    while let Some(drnt) = iter.fd.next_pointer() {
+        let name = unsafe { drnt.d_name_slice() }; // Note: not null terminated.
+        if name == b"." || name == b".." {
+            continue;
+        }
+
+        // `raw` borrows `iter.meta`'s shared buffer, so it must be used within this iteration.
+        let raw = iter.meta.construct_raw_direntry(drnt);
+        assert_eq!(raw.file_name(), b"file1.txt");
+        assert!(raw.starts_with(dir.as_bytes()));
+        assert_eq!(raw.depth(), dir.depth() + 1);
+        assert!(raw.is_regular_file());
+
+        // Promote to an owned `DirEntry` only if it needs to outlive this iteration.
+        let owned = raw.to_owned();
+        assert_eq!(owned.file_name(), b"file1.txt");
+        seen = true;
+    }
+
+    assert!(seen);
+    fs::remove_dir_all(&temp_dir).unwrap();
+    ```
     */
     #[inline]
     pub fn construct_raw_direntry(&mut self, drnt: &Unique<dirent64>) -> RawDirEntry<'_> {
@@ -533,6 +624,7 @@ impl<S: DirStream> DirIter<'_, S> {
         self.fd.next_pointer()
     }
 
+    #[doc(hidden)]
     /**
     Reclaims the bookmarked path buffer backing this iterator, discarding the rest of the
     iterator's state (the open fd/stream is dropped/closed as usual).

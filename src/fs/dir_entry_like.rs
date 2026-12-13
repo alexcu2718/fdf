@@ -1,5 +1,5 @@
 use crate::fs::{
-    self, AT_EACCESS, DirEntry, DirStream as _, FileType, RawDirEntry, ReadDir, Result, unix,
+    self, AT_EACCESS, DirEntry, DirStream as _, FileType as FT, RawDirEntry, ReadDir, Result, unix,
 };
 use crate::{DirEntryError, util};
 use chrono::{DateTime, Utc};
@@ -17,7 +17,7 @@ use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::prelude::OsStrExt as _;
 use std::path::Path;
 pub(crate) mod sealed {
-    use crate::fs::{DirEntryLike, FileType};
+    use crate::fs::{DirEntryLike, FileType as FT};
     use compile_time_ls_colours::file_type_colour;
     use core::cell::Cell;
     pub trait Sealed {
@@ -31,18 +31,18 @@ pub(crate) mod sealed {
         {
             const RESET: &[u8] = b"\x1b[0m";
             match self.file_type() {
-                FileType::RegularFile | FileType::Unknown => {
+                FT::RegularFile | FT::Unknown => {
                     self.extension().map_or(RESET, |pos| file_type_colour!(pos))
                 }
-                FileType::Directory => file_type_colour!(directory),
-                FileType::Symlink => match self.traversable_cache().get() {
+                FT::Directory => file_type_colour!(directory),
+                FT::Symlink => match self.traversable_cache().get() {
                     Some(true) => file_type_colour!(directory),
                     _ => file_type_colour!(symlink),
                 },
-                FileType::BlockDevice => file_type_colour!(block_device),
-                FileType::CharDevice => file_type_colour!(character_device),
-                FileType::Socket => file_type_colour!(socket),
-                FileType::Pipe => file_type_colour!(pipe),
+                FT::BlockDevice => file_type_colour!(block_device),
+                FT::CharDevice => file_type_colour!(character_device),
+                FT::Socket => file_type_colour!(socket),
+                FT::Pipe => file_type_colour!(pipe),
             }
         }
     }
@@ -84,7 +84,7 @@ pub trait DirEntryLike:
     /// Returns the kind of file this entry refers to (regular file, directory, symlink, etc).
     /// Cheap accessor backed by a value computed when the entry was read (e.g. from `d_type`).
     /// Used throughout traversal/filtering to decide how to recurse or whether an entry matches.
-    fn file_type(&self) -> FileType;
+    fn file_type(&self) -> FT;
     /// Returns how many directory levels deep this entry is relative to the search root.
     /// The root's direct children are at depth `1` (implementation-dependent base case).
     /// Used to enforce `--max-depth`/`--min-depth` style traversal limits.
@@ -105,7 +105,7 @@ pub trait DirEntryLike:
         }
 
         let stat_result = opt_fd.map_or_else(|| self.get_stat(), |fd| self.get_statat(&fd));
-        let is_traversible = stat_result.is_ok_and(|entry| FileType::from(&entry).is_dir());
+        let is_traversible = stat_result.is_ok_and(|entry| FT::from(&entry).is_dir());
 
         cache.set(Some(is_traversible));
         is_traversible
@@ -119,12 +119,13 @@ pub trait DirEntryLike:
 
     Returns an `Err`
 
-    It can be one of the following,
-    `FileType::AccessDenied`, (EACCESS)
-    `FileType::TooManySymbolicLinks`, ( ELOOP)
-    `FileType::InvalidPath` (ENOENT)
-    (There may be more, this documentation is not complete) TODO!
+    It can be one of the following, wrapped in [`DirEntryError::IOError`]:
 
+    [`FilesystemIOError::AccessDenied`](crate::FilesystemIOError::AccessDenied) (EACCESS)
+
+    [`FilesystemIOError::TooManySymbolicLinks`](crate::FilesystemIOError::TooManySymbolicLinks) (ELOOP)
+
+    [`FilesystemIOError::InvalidPath`](crate::FilesystemIOError::InvalidPath) (ENOENT)
 
 
     # Examples
@@ -151,7 +152,7 @@ pub trait DirEntryLike:
     let full_entry = entry.to_full_path().unwrap();
 
     // The full path of the canonicalised entry should match the target path.
-    assert_eq!(full_entry.as_bytes(), target_path.as_os_str().as_bytes());
+    assert!(full_entry.as_path()== target_path);
 
     fs::remove_file(&symlink_path).unwrap();
     fs::remove_file(&target_path).unwrap();
@@ -164,7 +165,7 @@ pub trait DirEntryLike:
         self.get_realpath(|full_path| {
             let (file_type, ino) = if self.is_symlink() {
                 let statted = self.get_stat()?; // only call stat if it's a symlink, because I don't deduplicate normal files, this works well for symlinks
-                (FileType::from(&statted), access_stat!(statted, st_ino))
+                (FT::from(&statted), access_stat!(statted, st_ino))
             } else {
                 (self.file_type(), self.ino())
             };
@@ -228,8 +229,8 @@ pub trait DirEntryLike:
         // it would have appeal to people. Not too hard to implement.
         // (This code is verbose but it's an essential operation so it makes sense to optimise it)
         match self.file_type() {
-            FileType::RegularFile => self.file_size().is_ok_and(|size| size == 0),
-            FileType::Directory => self.open().is_ok_and(Self::is_empty_from_fd),
+            FT::RegularFile => self.file_size().is_ok_and(|size| size == 0),
+            FT::Directory => self.open().is_ok_and(Self::is_empty_from_fd),
             _ => false,
         }
     }
@@ -237,7 +238,7 @@ pub trait DirEntryLike:
     #[must_use]
     fn is_empty_at<T: AsRawFd>(&self, opt_fd: Option<&T>) -> bool {
         match self.file_type() {
-            FileType::RegularFile => opt_fd.map_or_else(
+            FT::RegularFile => opt_fd.map_or_else(
                 || self.file_size().is_ok_and(|size| size == 0),
                 |fd| {
                     self.get_lstatat(fd)
@@ -245,7 +246,7 @@ pub trait DirEntryLike:
                 },
             ),
 
-            FileType::Directory => opt_fd.map_or_else(
+            FT::Directory => opt_fd.map_or_else(
                 || self.is_empty(),
                 |parent_fd| {
                     unix::open_at(parent_fd, self.file_name_cstr())
@@ -834,13 +835,13 @@ pub trait DirEntryLike:
         self.as_cstr().as_ptr()
     }
 
-    /// Checks if the file is a directory or symlink (but internally a directory)
+    /// Checks if the file is a directory or symlink (buCt internally a directory)
     #[inline]
     #[must_use]
     fn is_traversable(&self) -> bool {
         match self.file_type() {
-            FileType::Directory => true,
-            FileType::Symlink => self.check_symlink_traversablility(), // we essentially use a cache to avoid recalling this for subsequent calls, see below.
+            FT::Directory => true,
+            FT::Symlink => self.check_symlink_traversablility(), // we essentially use a cache to avoid recalling this for subsequent calls, see below.
             _ => false,
         }
     }

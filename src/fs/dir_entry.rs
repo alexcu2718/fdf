@@ -250,6 +250,7 @@ impl From<DirEntry> for std::path::PathBuf {
         entry.as_os_str().into()
     }
 }
+
 impl TryFrom<&[u8]> for DirEntry {
     type Error = DirEntryError;
 
@@ -405,7 +406,7 @@ impl DirEntry {
 impl DirEntryLike for DirEntry {
     #[inline]
     fn as_cstr(&self) -> &CStr {
-        self.path.as_ref()
+        &self.path
     }
 
     #[inline]

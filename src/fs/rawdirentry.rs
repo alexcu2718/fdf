@@ -117,6 +117,13 @@ impl fmt::Debug for RawDirEntry<'_> {
     }
 }
 
+impl<'drnt> From<&'drnt RawDirEntry<'_>> for &'drnt CStr {
+    #[inline]
+    fn from(entry: &'drnt RawDirEntry) -> Self {
+        entry.as_cstr()
+    }
+}
+
 impl RawDirEntry<'_> {
     #[inline]
     #[must_use]

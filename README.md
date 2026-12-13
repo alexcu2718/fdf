@@ -164,7 +164,7 @@ This is demonstrated here,
 
 - **getdents64/getdents: Optimised the Linux/Android-specific/OpenBSD/NetBSD/Illumos/Solaris directory reading by significantly reducing the number of stat/statx/fstatat system calls**
 
-- **Reverse engineered MacOS syscalls(`__getdirentries64`) to exploit early EOF and no unnecessary stat/pthread_mutex calls at [link here](./src/fs/owned_dir.rs#265) and [this link for syscall implementation](./src/util/utils.rs#85)
+- **Reverse engineered MacOS syscalls(`__getdirentries64`) to exploit early EOF and no unnecessary stat/pthread_mutex calls at [link here](./src/fs/owned_dir.rs#265).
   (Also works on FreeBSD)**
 
 - **A custom written crossbeam workstealing parallel traversal algorithm**
@@ -173,7 +173,7 @@ This is demonstrated here,
 
 The following function provides an elegant solution to avoid strlen on `d_name` but achieving it so with a rather evil trick, it's not all like this!
 I just found it cool.
-Check source code for further explanation [in utils.rs](./src/util/utils.rs#340), I have removed most of the explanatory comments\*\*
+Check source code for further explanation [in utils.rs](./src/util/utils.rs#80), I have removed most of the explanatory comments\*\*
 
 <!-- markdownlint-disable-next-line MD033 -->
 #### <ins>This version is simplified from the actual implementation</ins>

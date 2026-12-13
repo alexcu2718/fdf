@@ -126,9 +126,9 @@ impl Metadata<'_> {
         let needs_slash = usize::from(path != b"/");
         let len = path.len();
         #[allow(clippy::integer_division, clippy::integer_division_remainder_used)]
-        // The value 4 is heuristically chosen, as there is no perfect value.
+        // The value 2 is heuristically chosen, as there is no perfect value.
         // Tuning this value turned 1700 allocations in heaptrack into a total of 70... (for this specific code path)
-        let total_capacity = len + Self::FAST_PATH / 4 + needs_slash;
+        let total_capacity = len + Self::FAST_PATH / 2 + needs_slash;
 
         // Drop the previous contents but keep the allocation, then only grow it (cold path)
         // if the new base path doesn't already fit in what's left over from last time.

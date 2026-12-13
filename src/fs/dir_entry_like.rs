@@ -13,13 +13,35 @@ use std::ffi::OsStr;
 use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::prelude::OsStrExt as _;
 use std::path::Path;
-
-mod sealed {
+pub(crate) mod sealed {
+    use crate::fs::{DirEntryLike, FileType};
+    use compile_time_ls_colours::file_type_colour;
     use core::cell::Cell;
-
     pub trait Sealed {
         /// Lazily computed result of "does this symlink point to a directory".
         fn traversable_cache(&self) -> &Cell<Option<bool>>;
+
+        #[inline]
+        fn extension_colour(&self) -> &[u8]
+        where
+            Self: DirEntryLike,
+        {
+            const RESET: &[u8] = b"\x1b[0m";
+            match self.file_type() {
+                FileType::RegularFile | FileType::Unknown => {
+                    self.extension().map_or(RESET, |pos| file_type_colour!(pos))
+                }
+                FileType::Directory => file_type_colour!(directory),
+                FileType::Symlink => match self.traversable_cache().get() {
+                    Some(true) => file_type_colour!(directory),
+                    _ => file_type_colour!(symlink),
+                },
+                FileType::BlockDevice => file_type_colour!(block_device),
+                FileType::CharDevice => file_type_colour!(character_device),
+                FileType::Socket => file_type_colour!(socket),
+                FileType::Pipe => file_type_colour!(pipe),
+            }
+        }
     }
 }
 

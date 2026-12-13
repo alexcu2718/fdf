@@ -329,7 +329,7 @@ impl Metadata<'_> {
     let entry = iter.next().unwrap();
     // The filename is the tail of the full path, which starts with the base path.
     assert_eq!(entry.file_name(), b"file1.txt");
-    assert!(entry.starts_with(dir.as_bytes()));
+    assert!(entry.starts_with(&dir));
     assert!(entry.ends_with(b"/file1.txt"));
     // One level deeper than the directory it was read from.
     assert_eq!(entry.depth(), dir.depth() + 1);
@@ -383,7 +383,7 @@ impl Metadata<'_> {
         // `raw` borrows `iter.meta`'s shared buffer, so it must be used within this iteration.
         let raw = iter.meta.construct_raw_direntry(drnt);
         assert_eq!(raw.file_name(), b"file1.txt");
-        assert!(raw.starts_with(dir.as_bytes()));
+        assert!(raw.starts_with(&dir));
         assert_eq!(raw.depth(), dir.depth() + 1);
         assert!(raw.is_regular_file());
 

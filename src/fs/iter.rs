@@ -52,13 +52,12 @@ impl Metadata<'_> {
     #[inline]
     #[expect(clippy::indexing_slicing, reason = "panic free")]
     fn finish<T: DirEntryLike>(
-        spath: &T,
+        path: &T,
         fd: BorrowedFd,
         mut buffer: Vec<MaybeUninit<u8>>,
         total_capacity: usize,
     ) -> Self {
-        let path = spath.as_bytes();
-        let needs_slash = usize::from(path != b"/");
+        let needs_slash = usize::from(path != b"/".as_ref());
         let len = path.len();
 
         // SAFETY: callers guarantee `buffer.capacity() >= total_capacity`; we immediately write
@@ -78,7 +77,7 @@ impl Metadata<'_> {
         Self {
             buffer,
             file_index: len + needs_slash,
-            depth: spath.depth() as u32,
+            depth: path.depth() as u32,
             // SAFETY: It is always a valid fd and this struct is ONLY EVER DROPPED when the main struct its part of is dropped.
             fd: unsafe { BorrowedFd::borrow_raw(fd.as_raw_fd()) },
         }
@@ -86,9 +85,8 @@ impl Metadata<'_> {
     }
 
     #[inline]
-    fn new<T: DirEntryLike>(spath: &T, fd: BorrowedFd) -> Self {
-        let path = spath.as_bytes();
-        let needs_slash = usize::from(path != b"/");
+    fn new<T: DirEntryLike>(path: &T, fd: BorrowedFd) -> Self {
+        let needs_slash = usize::from(path != b"/".as_ref());
         /*
         Fast-path filename capacity (+NUL is included in the filename during append).
         Longer names take the cold slow-path reserve in `reserve_for_long_name`.
@@ -100,7 +98,7 @@ impl Metadata<'_> {
 
         let buffer: Vec<MaybeUninit<u8>> = Vec::with_capacity(total_capacity);
 
-        Self::finish(spath, fd, buffer, total_capacity)
+        Self::finish(path, fd, buffer, total_capacity)
     }
 
     /**
@@ -118,17 +116,16 @@ impl Metadata<'_> {
     */
     #[inline]
     fn new_with<T: DirEntryLike>(
-        spath: &T,
+        path: &T,
         fd: BorrowedFd,
         mut buffer: Vec<MaybeUninit<u8>>,
     ) -> Self {
-        let path = spath.as_bytes();
-        let needs_slash = usize::from(path != b"/");
+        let needs_slash = usize::from(path != b"/".as_ref());
         let len = path.len();
         #[allow(clippy::integer_division, clippy::integer_division_remainder_used)]
         // The value 2 is heuristically chosen, as there is no perfect value.
         // Tuning this value turned 1700 allocations in heaptrack into a total of 70... (for this specific code path)
-        let total_capacity = len + Self::FAST_PATH / 2 + needs_slash;
+        let total_capacity = len + const { Self::FAST_PATH / 2 } + needs_slash;
 
         // Drop the previous contents but keep the allocation, then only grow it (cold path)
         // if the new base path doesn't already fit in what's left over from last time.
@@ -138,7 +135,7 @@ impl Metadata<'_> {
             buffer.reserve(total_capacity - buffer.len());
         }
 
-        Self::finish(spath, fd, buffer, total_capacity)
+        Self::finish(path, fd, buffer, total_capacity)
     }
 
 

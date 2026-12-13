@@ -4,6 +4,7 @@ use chrono::{DateTime, Utc};
 use core::cell::Cell;
 use core::ffi::{CStr, c_char};
 use core::mem::MaybeUninit;
+use core::ops::Deref;
 use core::slice;
 use libc::{
     AT_FDCWD, AT_SYMLINK_NOFOLLOW, F_OK, R_OK, W_OK, X_OK, access, faccessat, free, fstatat, lstat,
@@ -58,7 +59,18 @@ impl sealed::Sealed for fs::RawDirEntry<'_> {
     }
 }
 
-pub trait DirEntryLike: sealed::Sealed {
+pub trait DirEntryLike:
+    sealed::Sealed
+    + Deref<Target = [u8]>
+    + AsRef<[u8]>
+    + AsRef<Path>
+    + AsRef<CStr>
+    + AsRef<OsStr>
+    + PartialEq<CStr>
+    + PartialEq<[u8]>
+    + PartialEq<OsStr>
+    + PartialEq<Path>
+{
     fn as_cstr(&self) -> &CStr;
     fn file_type(&self) -> FileType;
     fn depth(&self) -> usize;
@@ -72,10 +84,6 @@ pub trait DirEntryLike: sealed::Sealed {
     /// (via `fstatat`), otherwise via `stat` on the full path.
     #[inline]
     fn check_symlink_traversibility_at(&self, opt_fd: Option<BorrowedFd>) -> bool {
-        debug_assert!(
-            self.file_type().is_symlink(),
-            "we only expect symlinks to use this function(hence private)"
-        );
         let cache = self.traversable_cache();
         if let Some(cached) = cache.get() {
             return cached;
@@ -641,7 +649,7 @@ pub trait DirEntryLike: sealed::Sealed {
     */
     #[inline]
     fn as_str(&self) -> core::result::Result<&str, core::str::Utf8Error> {
-        core::str::from_utf8(self.as_bytes())
+        core::str::from_utf8(self)
     }
 
     /// Returns the underlying path as a `Path`
@@ -653,14 +661,14 @@ pub trait DirEntryLike: sealed::Sealed {
     /// Returns the underlying path as an `OsStr`
     #[inline]
     fn as_os_str(&self) -> &OsStr {
-        OsStr::from_bytes(self.as_bytes())
+        OsStr::from_bytes(self)
     }
 
     // Converts to a lossy string for ease of use
     #[inline]
     #[must_use]
     fn to_string_lossy(&self) -> std::borrow::Cow<'_, str> {
-        String::from_utf8_lossy(self.as_bytes())
+        String::from_utf8_lossy(self)
     }
 
     /// Cost free check for block devices
@@ -721,19 +729,19 @@ pub trait DirEntryLike: sealed::Sealed {
     #[inline]
     #[must_use]
     fn starts_with(&self, needle: &[u8]) -> bool {
-        self.as_bytes().starts_with(needle)
+        <[u8]>::starts_with(self, needle)
     }
 
     #[inline]
     #[must_use]
     fn contains(&self, needle: &u8) -> bool {
-        self.as_bytes().contains(needle)
+        <[u8]>::contains(self, needle)
     }
 
     #[inline]
     #[must_use]
     fn ends_with(&self, needle: &[u8]) -> bool {
-        self.as_bytes().ends_with(needle)
+        <[u8]>::ends_with(self, needle)
     }
 
     /// Checks a directory fd for emptiness, consuming it. Returns false if a stream can't be created.
@@ -1202,7 +1210,6 @@ pub trait DirEntryLike: sealed::Sealed {
                 self.file_name_ptr().cast(),
                 len,
             ))
-            // Rearranged to make const compatible(identical assembly to previous version but wasnt const)
         }
     }
 

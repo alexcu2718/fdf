@@ -145,30 +145,3 @@ impl DirEntryLike for RawDirEntry<'_> {
         self.file_name_index
     }
 }
-
-impl DirEntryLike for DirEntry {
-    #[inline]
-    fn as_cstr(&self) -> &CStr {
-        &self.path
-    }
-
-    #[inline]
-    fn file_type(&self) -> FileType {
-        self.file_type
-    }
-
-    #[inline]
-    fn depth(&self) -> usize {
-        self.depth as _
-    }
-
-    #[inline]
-    fn ino(&self) -> u64 {
-        self.inode
-    }
-
-    #[inline]
-    fn file_name_index(&self) -> usize {
-        self.file_name_index
-    }
-}

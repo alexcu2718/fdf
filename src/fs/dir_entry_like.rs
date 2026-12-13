@@ -726,23 +726,6 @@ pub trait DirEntryLike:
     fn is_symlink(&self) -> bool {
         self.file_type().is_symlink()
     }
-    #[inline]
-    #[must_use]
-    fn starts_with(&self, needle: &[u8]) -> bool {
-        <[u8]>::starts_with(self, needle)
-    }
-
-    #[inline]
-    #[must_use]
-    fn contains(&self, needle: &u8) -> bool {
-        <[u8]>::contains(self, needle)
-    }
-
-    #[inline]
-    #[must_use]
-    fn ends_with(&self, needle: &[u8]) -> bool {
-        <[u8]>::ends_with(self, needle)
-    }
 
     /// Checks a directory fd for emptiness, consuming it. Returns false if a stream can't be created.
     #[inline]

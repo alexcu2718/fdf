@@ -271,15 +271,39 @@ impl Metadata<'_> {
         let buffer = &mut self.buffer[..required_len];
 
         // Get the portion of the buffer that goes past the last slash, up to the name+NUL
-        let name_portion = &mut buffer[base_len..];
-
-        // Copy name into the uninit memory.
-        name_portion.write_copy_of_slice(d_name_cstr);
+        // and then copy name into the uninit memory.
+        buffer[base_len..].write_copy_of_slice(d_name_cstr);
         //^this is a memcpy.
         // SAFETY: the buffer is guaranteed null terminated(copying a null terminated string)
         // &CStr is a &[u8]/&[i8] underneath.
-        let bytes: &[u8] = unsafe { slice::from_raw_parts(buffer.as_ptr().cast(), required_len) };
+        let bytes = unsafe { slice::from_raw_parts(buffer.as_ptr().cast(), required_len) };
         // SAFETY: guraranteed to have no interior nulls, length is suited etc etc.
+        unsafe { CStr::from_bytes_with_nul_unchecked(bytes) }
+    }
+
+    /**
+    Returns the directory path this iterator was created for (including its trailing `/`,
+    or just `/` for the root) as a NUL-terminated `&CStr`.
+
+    Reuses the shared path buffer instead of allocating: `buffer[..file_index]` already holds
+    the base path plus its separator, written once in [`Self::finish`] and never touched again
+    by [`Self::copy_dname`], so this only needs to stamp a NUL right after it — the first byte
+    of the very scratch area the next `copy_dname` call would overwrite anyway, so nothing of
+    value is lost by writing to it here. Takes `&mut self` because of that write, the same as
+    `copy_dname`.
+    */
+    #[inline]
+    #[must_use]
+    pub fn dirpath(&mut self) -> &CStr {
+        let base_len = self.file_index;
+        // `buffer`'s length only ever grows (see `finish`/`reserve_for_long_name`) and starts
+        // out at least `FAST_PATH` bytes past `file_index`, so this is always in bounds.
+        // SAFETY:as above
+        unsafe { self.buffer.get_unchecked_mut(base_len).write(0) };
+        // SAFETY: `buffer[..base_len]` is the base path + separator (a real filesystem path,
+        // so no interior NULs), immediately followed by the NUL byte just written above.
+        let bytes = unsafe { slice::from_raw_parts(self.buffer.as_ptr().cast(), base_len + 1) };
+        // SAFETY:as above
         unsafe { CStr::from_bytes_with_nul_unchecked(bytes) }
     }
 
@@ -673,6 +697,13 @@ impl<S: DirStream> DirIter<'_, S> {
         // `drnt` is a valid reference obtained from this iterator's own stream,
         // so it has not been invalidated by another `readdir`/`getdents(64)` call.
         self.meta.get_filetype(drnt)
+    }
+
+    #[inline]
+    #[must_use]
+    /// A simple wrapper around [`Metadata::dirpath`].
+    pub fn dirpath(&mut self) -> &CStr {
+        self.meta.dirpath()
     }
 
     /// Opens `dir` and wraps it in an iterator.

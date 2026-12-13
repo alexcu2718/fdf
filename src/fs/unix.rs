@@ -2,13 +2,14 @@
 use core::ffi::{CStr, c_char, c_int, c_void};
 
 use crate::fs;
-use libc::{O_CLOEXEC, O_DIRECTORY, O_NONBLOCK, O_RDONLY};
+#[allow(unused)]
+use libc::{O_CLOEXEC, O_DIRECTORY, O_NONBLOCK, O_RDONLY, off_t};
 use std::os::fd::{AsRawFd, FromRawFd as _, OwnedFd};
 unsafe extern "C" {
     #[cfg(all(target_os = "macos", target_pointer_width = "64"))]
     #[link_name = "openat$NOCANCEL"]
     /// Skip cancellation points in multhithreaded code.
-    pub(crate) unsafe fn openat(dirfd: c_int, path: *const c_char, flags: c_int, ...) -> c_int;
+    fn openat(dirfd: c_int, path: *const c_char, flags: c_int, ...) -> c_int;
 } // dont need variadic signature but API has to meet the same as below.
 
 #[cfg(not(all(target_os = "macos", target_pointer_width = "64")))]
@@ -45,7 +46,7 @@ pub(crate) fn open_at<T: AsRawFd>(parent_fd: &T, child_name: &CStr) -> fs::Resul
  - Requires valid open directory descriptor
  - `bufptr` must be valid for writes of `bufsize` bytes
  - `bufptr` must be aligned to 8 bytes.
- - `bufsize` must be less than `i32::MAX `
+ - `bufsize` must be less than `[i32::MAX]`
 
  # Returns
  - Positive: Number of bytes read
@@ -116,13 +117,13 @@ Wrapper for direct getdirentries(64) syscalls
 # Safety
  - Requires valid open directory descriptor
  - `bufptr` must be valid for writes of `nbytes` bytes
- - `basep`` must point to valid memory for `libc::off_t` (Can be stack allocated)
+ - `basep`` must point to valid memory for [off_t] (Can be stack allocated)
  - `bufptr` must be aligned to 8 bytes.
 
 # Returns
  - Positive: Number of bytes read
  - 0: End of directory
- - Negative: On failure this returns `-1` , You can check the variant with  [`std::io::Error::last_os_error`]
+ - Negative: On failure this returns `-1` , You can check the variant with  [std::io::Error::last_os_error]
 
 # Platform support
 
@@ -137,7 +138,7 @@ pub unsafe fn getdirentries64(
     fd: c_int,
     bufptr: *mut c_void,
     nbytes: usize,
-    basep: *mut libc::off_t,
+    basep: *mut off_t,
 ) -> isize {
     debug_assert!(!bufptr.is_null(), "Buffer  is null in GDE64");
     debug_assert!(bufptr.cast::<u64>().is_aligned(), "Buf not aligned to 8");
@@ -148,12 +149,7 @@ pub unsafe fn getdirentries64(
             link_name = "__getdirentries64"
         )] //special case for macos
         // Never seen this done, I searched all of github for similar stuff. I love dirty stuff like this.
-        fn getdirentries(
-            fd: c_int,
-            buf: *mut c_void,
-            nbytes: usize,
-            basep: *mut libc::off_t,
-        ) -> isize; //TODO check mac32 bit, probably can ignore for now.
+        fn getdirentries(fd: c_int, buf: *mut c_void, nbytes: usize, basep: *mut off_t) -> isize; //TODO check mac32 bit, probably can ignore for now.
     } // as above
     // By doing this, we avoid fstatf64 calls and a thread mutex enforced by readdir (completely not needed for single thread reading)
     // IT MAKES NO SENSE to parallelise readdir, it's fundamentally a sequential operation unless you're doing some really wacky stuff.

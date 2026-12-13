@@ -8,7 +8,7 @@ use crate::{
 use core::{
     cell::Cell, ffi::CStr, hint::assert_unchecked, marker::PhantomData, mem::MaybeUninit, slice,
 };
-use libc::{AT_SYMLINK_NOFOLLOW, fstatat};
+use libc::{AT_SYMLINK_FOLLOW, AT_SYMLINK_NOFOLLOW, fstatat, stat};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
 /**
  Bookmarked path-construction state shared by every directory iterator.
@@ -42,24 +42,28 @@ impl AsFd for Metadata<'_> {
 
 impl Metadata<'_> {
     const FAST_PATH: usize = 256;
+
+    /**
+    Shared tail of [`Self::new`]/[`Self::new_with`]: given a `buffer` whose capacity is
+    already known to be at least `total_capacity`, sets its length, writes the base path plus
+    trailing `/` at the front, and assembles the [`Metadata`].
+
+    */
     #[inline]
     #[expect(clippy::indexing_slicing, reason = "panic free")]
-    fn new<T: DirEntryLike>(spath: &T, fd: BorrowedFd) -> Self {
+    fn finish<T: DirEntryLike>(
+        spath: &T,
+        fd: BorrowedFd,
+        mut buffer: Vec<MaybeUninit<u8>>,
+        total_capacity: usize,
+    ) -> Self {
         let path = spath.as_bytes();
         let needs_slash = usize::from(path != b"/");
-        /*
-        Fast-path filename capacity (+NUL is included in the filename during append).
-        Longer names take the cold slow-path reserve in `reserve_for_long_name`.
-        Most filepaths will never be longer than this. In the odd-case they are, it's really rare
-        with no negligible affect otherwise
-        */
         let len = path.len();
-        let total_capacity = len + Self::FAST_PATH + needs_slash;
 
-        let mut buffer: Vec<MaybeUninit<u8>> = Vec::with_capacity(total_capacity);
-
-        // SAFETY: we immediately write the bytes we read from and later overwrite filename bytes.
-        // The memory remains uninitialised though but we track capacity via its len, as len==capacity.
+        // SAFETY: callers guarantee `buffer.capacity() >= total_capacity`; we immediately write
+        // the bytes we read from and later overwrite filename bytes. The memory remains
+        // uninitialised though but we track capacity via its len, as len==capacity.
         unsafe { buffer.set_len(total_capacity) };
 
         //SAFETY: always true, allow compiler to elide panics
@@ -74,12 +78,29 @@ impl Metadata<'_> {
         Self {
             buffer,
             file_index: len + needs_slash,
-
             depth: spath.depth() as u32,
             // SAFETY: It is always a valid fd and this struct is ONLY EVER DROPPED when the main struct its part of is dropped.
             fd: unsafe { BorrowedFd::borrow_raw(fd.as_raw_fd()) },
         }
         // for 'len' we only read up to len bytes, so inc the ase it's not a directory, we intentionally omit the last slash by truncation.
+    }
+
+    #[inline]
+    fn new<T: DirEntryLike>(spath: &T, fd: BorrowedFd) -> Self {
+        let path = spath.as_bytes();
+        let needs_slash = usize::from(path != b"/");
+        /*
+        Fast-path filename capacity (+NUL is included in the filename during append).
+        Longer names take the cold slow-path reserve in `reserve_for_long_name`.
+        Most filepaths will never be longer than this. In the odd-case they are, it's really rare
+        with no negligible affect otherwise
+        */
+        let len = path.len();
+        let total_capacity = len + Self::FAST_PATH + needs_slash;
+
+        let buffer: Vec<MaybeUninit<u8>> = Vec::with_capacity(total_capacity);
+
+        Self::finish(spath, fd, buffer, total_capacity)
     }
 
     /**
@@ -96,8 +117,7 @@ impl Metadata<'_> {
     memory for a size we don't expect to need again, so we only grow by exactly what's required.
     */
     #[inline]
-    #[expect(clippy::indexing_slicing, reason = "panic free")]
-    fn with_storage<T: DirEntryLike>(
+    fn new_with<T: DirEntryLike>(
         spath: &T,
         fd: BorrowedFd,
         mut buffer: Vec<MaybeUninit<u8>>,
@@ -117,27 +137,8 @@ impl Metadata<'_> {
             // Let the allocator round up for us, this gives very few reallocations in practice
             buffer.reserve(total_capacity - buffer.len());
         }
-        // SAFETY: the capacity check/reserve above guarantees at least `total_capacity`
-        // elements are available; we immediately write the path+slash bytes below, same as
-        // `Self::new` (the remainder stays uninitialised, tracked only via `len`).
-        unsafe { buffer.set_len(total_capacity) };
 
-        //SAFETY: always true, allow compiler to elide panics
-        unsafe { assert_unchecked(buffer.len() > len) };
-
-        // (this is internally a `memcpy`)
-        buffer[..len].write_copy_of_slice(path);
-
-        // In-bounds always
-        buffer[len].write(b'/');
-        #[expect(clippy::cast_possible_truncation, reason = "below u32")]
-        Self {
-            buffer,
-            file_index: len + needs_slash,
-            depth: spath.depth() as u32,
-            // SAFETY: It is always a valid fd and this struct is ONLY EVER DROPPED when the main struct its part of is dropped.
-            fd: unsafe { BorrowedFd::borrow_raw(fd.as_raw_fd()) },
-        }
+        Self::finish(spath, fd, buffer, total_capacity)
     }
 
 
@@ -147,7 +148,25 @@ impl Metadata<'_> {
     // just keeps code clean
     fn _dirent_statcall(&self,drnt: &Unique<dirent64>) -> FileType {
         // NOFOLLOW to keep readdir semantic
-        stat_syscall!(fstatat,self.as_fd(),drnt.d_name(),AT_SYMLINK_NOFOLLOW,FileType::Unknown)
+        stat_syscall!(fstatat,self,drnt.d_name(),AT_SYMLINK_NOFOLLOW,FileType::Unknown)
+    }
+
+    /// Gets file metadata for the given `dirent64`, without following symbolic links.
+    ///
+    /// # Errors
+    /// Returns `DirEntryError::IOError` if the stat operation fails.
+    #[inline]
+    pub fn get_stat(&self, drnt: &Unique<dirent64>) -> fs::Result<stat> {
+        stat_syscall!(fstatat, self, drnt.d_name(), AT_SYMLINK_NOFOLLOW)
+    }
+
+    /// Gets file metadata for the given `dirent64`, following symbolic links.
+    ///
+    /// # Errors
+    /// Returns `DirEntryError::IOError` if the stat operation fails.
+    #[inline]
+    pub fn get_lstat(&self, drnt: &Unique<dirent64>) -> fs::Result<stat> {
+        stat_syscall!(fstatat, self, drnt.d_name(), AT_SYMLINK_FOLLOW)
     }
 
     #[must_use]
@@ -620,7 +639,7 @@ impl<S: DirStream> DirIter<'_, S> {
     ) -> Result<Self> {
         S::from_owned_fd(dfd).map(|fd| Self {
             // SAFETY: valid until S is dropped, same as `from_fd`.
-            meta: Metadata::with_storage(
+            meta: Metadata::new_with(
                 dir,
                 unsafe { BorrowedFd::borrow_raw(fd.as_raw_fd()) },
                 storage,

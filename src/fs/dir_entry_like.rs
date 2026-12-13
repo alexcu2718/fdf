@@ -14,8 +14,6 @@ use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::prelude::OsStrExt as _;
 use std::path::Path;
 
-/// Private module implementing the sealed-trait pattern: only types defined in
-/// this crate ([`DirEntry`] and [`fs::RawDirEntry`]) may implement [`DirEntryLike`].
 mod sealed {
     use core::cell::Cell;
 

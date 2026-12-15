@@ -1286,3 +1286,25 @@ impl<T: DirEntryLike> From<&T> for DirEntry {
         }
     }
 }
+
+impl<'drnt, T: DirEntryLike> From<&'drnt T> for RawDirEntry<'drnt> {
+    #[inline]
+    fn from(entry: &'drnt T) -> Self {
+        Self {
+            path: entry.as_cstr(),
+            inode: entry.ino(),
+            #[allow(clippy::cast_possible_truncation, reason = "depth fits in u32")]
+            depth: entry.depth() as u32,
+            file_type: entry.file_type(),
+            is_cached_traversable: Cell::new(entry.traversable_cache().get()),
+            file_name_index: entry.file_name_index(),
+        }
+    }
+}
+
+// impl<'drnt> From<&'drnt RawDirEntry<'_>> for &'drnt CStr {
+//     #[inline]
+//     fn from(entry: &'drnt RawDirEntry) -> Self {
+//         entry.as_cstr()
+//     }
+// }

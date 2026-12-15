@@ -149,8 +149,7 @@ impl Metadata<'_> {
     }
 
     /**
-    Gets file metadata for the given `dirent64`, without following symbolic links.
-    following symbolic links.
+    Gets file metadata for the given `dirent64`, following symbolic links.
 
     # Errors
     Returns `DirEntryError::IOError` if the stat operation fails.
@@ -158,7 +157,7 @@ impl Metadata<'_> {
     # Examples
 
     Exercises both [`Self::get_stat`] and [`Self::get_lstat`] against a symlink, showing that
-    the former reports the link itself while the latter reports its target:
+    the former reports its target while the latter reports the link itself:
 
     ```
     use fdf::fs::{DirEntry, DirEntryLike as _, DirStream as _, FileType};
@@ -181,13 +180,13 @@ impl Metadata<'_> {
             continue;
         }
 
-        // `get_stat` does not follow symlinks, so the link itself is reported.
+        // `get_stat` follows symlinks, so the link's target is reported instead.
         let st = iter.meta.get_stat(drnt).unwrap();
-        assert!(FileType::from(&st).is_symlink());
+        assert!(FileType::from(&st).is_regular_file());
 
-        // `get_lstat` follows symlinks, so the link's target is reported instead.
+        // `get_lstat` does not follow symlinks, so the link itself is reported.
         let lst = iter.meta.get_lstat(drnt).unwrap();
-        assert!(FileType::from(&lst).is_regular_file());
+        assert!(FileType::from(&lst).is_symlink());
         checked = true;
     }
 
@@ -197,11 +196,11 @@ impl Metadata<'_> {
     */
     #[inline]
     pub fn get_stat(&self, drnt: &Unique<dirent64>) -> fs::Result<stat> {
-        stat_syscall!(fstatat, self, drnt.d_name(), AT_SYMLINK_NOFOLLOW)
+        stat_syscall!(fstatat, self, drnt.d_name(), 0)
     }
 
     /**
-    Gets file metadata for the given `dirent64`,  following symbolic links.
+    Gets file metadata for the given `dirent64`, without following symbolic links.
 
     # Errors
     Returns `DirEntryError::IOError` if the stat operation fails.
@@ -210,7 +209,7 @@ impl Metadata<'_> {
     */
     #[inline]
     pub fn get_lstat(&self, drnt: &Unique<dirent64>) -> fs::Result<stat> {
-        stat_syscall!(fstatat, self, drnt.d_name(), 0)
+        stat_syscall!(fstatat, self, drnt.d_name(), AT_SYMLINK_NOFOLLOW)
     }
 
     #[must_use]

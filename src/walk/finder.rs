@@ -1,6 +1,6 @@
 use crate::{
     DirEntryError, SearchConfig, SearchConfigError, TraversalError,
-    fs::{DirEntry, DirEntryLike, DirStream as _, FileType},
+    fs::{DirEntry, DirEntryLike, DirStream as _, FileType, RawDirEntry},
     util::PrinterBuilder,
     walk::finder_builder::FinderBuilder,
 };
@@ -52,6 +52,8 @@ pub struct Finder {
     pub(crate) thread_count: NonZeroUsize,
     /// Custom ignore-file matchers added via CLI (`--ignore-file`).
     pub(crate) custom_ignore_matchers: Vec<Arc<Gitignore>>,
+    /// Optional custom filter function applied to candidate entries
+    pub(crate) filter: Option<fn(&RawDirEntry<'_>) -> bool>,
 }
 
 /// Maximum size of a result batch before flushing to the receiver.
@@ -478,10 +480,14 @@ impl Finder {
             && self.search_config.matches_time_at(dir, opt_fd.as_ref())
     }
 
-    /// Applies custom file filtering logic
+    /// Applies custom file filtering logic, running the user-supplied predicate (if any) last
+    /// on a borrowed [`RawDirEntry`], so no owned [`DirEntry`] is allocated.
     #[inline]
     fn file_filter<T: DirEntryLike>(&self, dir: &T, opt_fd: Option<BorrowedFd<'_>>) -> bool {
         self.matches_filters(dir, opt_fd)
+            && self
+                .filter
+                .is_none_or(|predicate| predicate(&RawDirEntry::from(dir)))
     }
 
     #[inline]

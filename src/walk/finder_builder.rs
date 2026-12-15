@@ -2,7 +2,7 @@
 use crate::{
     SearchConfigError, config,
     filters::{FileTypeFilter, SizeFilter, TimeFilter},
-    fs::DirEntry,
+    fs::RawDirEntry,
     walk::finder::Finder,
 };
 
@@ -40,7 +40,7 @@ pub struct FinderBuilder {
     pub(crate) extension_match: Option<Box<[u8]>>,
     pub(crate) max_depth: Option<NonZeroU32>,
     pub(crate) follow_symlinks: bool,
-    pub(crate) filter: Option<fn(&DirEntry) -> bool>,
+    pub(crate) filter: Option<fn(&RawDirEntry<'_>) -> bool>,
     pub(crate) size_filter: Option<SizeFilter>,
     pub(crate) time_filter: Option<TimeFilter>,
     pub(crate) file_type: Option<FileTypeFilter>,
@@ -185,7 +185,7 @@ impl FinderBuilder {
 
     /// Set a custom filter
     #[must_use]
-    pub const fn filter(mut self, filter: Option<fn(&DirEntry) -> bool>) -> Self {
+    pub const fn filter(mut self, filter: Option<fn(&RawDirEntry<'_>) -> bool>) -> Self {
         self.filter = filter;
         self
     }
@@ -340,6 +340,7 @@ impl FinderBuilder {
             errors,
             thread_count: self.thread_count,
             custom_ignore_matchers,
+            filter: self.filter,
         })
     }
 

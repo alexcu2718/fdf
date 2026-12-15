@@ -78,7 +78,7 @@ fn main() -> Result<(), Box<dyn Error>> {
 
 */
 
-use crate::fs::{DirEntryLike, FileType, RawDirEntry, Result};
+use crate::fs::{DirEntryLike, FileType, Result};
 use crate::{DirEntryError, util};
 use core::cell::Cell;
 use core::ffi::CStr;
@@ -219,20 +219,6 @@ impl<'drnt> From<&'drnt DirEntry> for &'drnt CStr {
     #[inline]
     fn from(entry: &'drnt DirEntry) -> Self {
         entry.as_cstr()
-    }
-}
-
-impl<'drnt> From<&'drnt DirEntry> for RawDirEntry<'drnt> {
-    #[inline]
-    fn from(entry: &'drnt DirEntry) -> Self {
-        Self {
-            path: entry.as_cstr(),
-            depth: entry.depth,
-            inode: entry.inode,
-            file_type: entry.file_type(),
-            is_cached_traversable: entry.is_cached_traversable.clone(),
-            file_name_index: entry.file_name_index,
-        }
     }
 }
 

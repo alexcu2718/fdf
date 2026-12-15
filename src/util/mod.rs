@@ -24,5 +24,5 @@ pub(crate) fn _file_name_index(path: &[u8]) -> usize {
     }
     debug_assert!(!path.is_empty(), "should never be empty");
     debug_assert!(!path.ends_with(b"/"), "file path ends with a slash!"); //debug asserts for development
-    memrchr(b'/', path).map_or(1, |pos| pos + 1)
+    memrchr(b'/', path).map_or(0, |pos| pos + 1)
 }

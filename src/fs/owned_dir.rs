@@ -143,7 +143,6 @@ impl<const BUFFER_SIZE: usize> AlignedBuffer<BUFFER_SIZE> {
 #[derive(Debug)]
 pub struct OwnedFdDir<const BUFFER_SIZE: usize = { fs::BUFFER_SIZE }> {
     fd: OwnedFd,
-    syscall_buffer: MaybeUninit<AlignedBuffer<BUFFER_SIZE>>,
     /// Current read position within `syscall_buffer`
     offset: usize,
     /// Number of valid bytes in `syscall_buffer` from the last syscall
@@ -156,6 +155,9 @@ pub struct OwnedFdDir<const BUFFER_SIZE: usize = { fs::BUFFER_SIZE }> {
     /// Backing storage for the reference returned by `next_pointer`. It seems complex but it's actually just a usize.
     // It is really NonNull::new(&raw const self.syscall_buffer).map(|y| y.byte_add(self.offset).cast::<dirent64>())
     current: Option<Unique<dirent64>>,
+    // DO NOT CHANGE THIS ORDERING!!!!!!!!!!!!
+    // Keep this last so LLVM can elide the uninitialised buffer copy in DirIter::from_fd.
+    syscall_buffer: MaybeUninit<AlignedBuffer<BUFFER_SIZE>>,
 }
 
 #[cfg(has_faster_readdir)] // can't exist for `OwnedDir`

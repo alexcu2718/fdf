@@ -1,9 +1,8 @@
 #![allow(clippy::missing_inline_in_public_items)]
 use crate::{
     SearchConfigError, TraversalError,
-    fs::{DirEntry, FileType},
+    fs::{DirEntry, DirEntryLike as _, sealed::Sealed as _},
 };
-use compile_time_ls_colours::file_type_colour;
 
 use std::{
     io::{BufWriter, IsTerminal as _, Write, stdout},
@@ -31,7 +30,6 @@ const COLOURED_SUFFIXES: [&[u8]; 4] = [
     DIR_RESET_QUOTED_NEWLINE,
 ];
 
-const RESET: &[u8] = b"\x1b[0m";
 const RESET_NEWLINE: &[u8] = b"\x1b[0m\n";
 const RESET_QUOTED_NEWLINE: &[u8] = b"\x1b[0m\"\n";
 const DIR_RESET_NEWLINE: &[u8] = b"/\x1b[0m\n";
@@ -218,24 +216,6 @@ where
     }
 }
 
-#[inline]
-fn extension_colour(entry: &DirEntry) -> &[u8] {
-    match entry.file_type {
-        FileType::RegularFile | FileType::Unknown => entry
-            .extension()
-            .map_or(RESET, |pos| file_type_colour!(pos)),
-        FileType::Directory => file_type_colour!(directory),
-        FileType::Symlink => match entry.is_cached_traversable.get() {
-            Some(true) => file_type_colour!(directory),
-            _ => file_type_colour!(symlink),
-        },
-        FileType::BlockDevice => file_type_colour!(block_device),
-        FileType::CharDevice => file_type_colour!(character_device),
-        FileType::Socket => file_type_colour!(socket),
-        FileType::Pipe => file_type_colour!(pipe),
-    }
-}
-
 /// A convenient function to print results
 #[inline]
 #[expect(clippy::indexing_slicing, reason = "trivially in bounds")]
@@ -289,7 +269,7 @@ where
         // SAFETY: same guarantee as write_nocolour — root was `./` so len >= 2.
         let bytes = unsafe { path.get_unchecked(start..) };
         writer.write_all(prefix)?;
-        writer.write_all(extension_colour(&path))?;
+        writer.write_all(path.extension_colour())?;
         writer.write_all(bytes)?;
         writer.write_all(
             COLOURED_SUFFIXES[(usize::from(path.is_dir()) << 1) | usize::from(quoted)],

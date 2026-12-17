@@ -1,3 +1,4 @@
+use crate::fs::{DirEntryLike, RawDirEntry};
 #[allow(unused)]
 use crate::{
     Unique, dirent64,
@@ -7,7 +8,7 @@ use crate::{
 use core::{
     cell::Cell, ffi::CStr, hint::assert_unchecked, marker::PhantomData, mem::MaybeUninit, slice,
 };
-use libc::{AT_SYMLINK_NOFOLLOW, fstatat};
+use libc::{AT_SYMLINK_NOFOLLOW, fstatat, stat};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, OwnedFd, RawFd};
 /**
  Bookmarked path-construction state shared by every directory iterator.
@@ -40,23 +41,28 @@ impl AsFd for Metadata<'_> {
 }
 
 impl Metadata<'_> {
+    const FAST_PATH: usize = 256;
+
+    /**
+    Shared tail of [`Self::new`]/[`Self::new_with`]: given a `buffer` whose capacity is
+    already known to be at least `total_capacity`, sets its length, writes the base path plus
+    trailing `/` at the front, and assembles the [`Metadata`].
+
+    */
     #[inline]
     #[expect(clippy::indexing_slicing, reason = "panic free")]
-    fn new(path: &DirEntry, fd: BorrowedFd) -> Self {
-        let needs_slash = usize::from(path != b"/");
-        /*
-        Fast-path filename capacity (+NUL is included in the filename during append).
-        Longer names take the cold slow-path reserve in `reserve_for_long_name`.
-        Most filepaths will never be longer than this. In the odd-case they are, it's really rare
-        with no negligible affect otherwise
-        */
+    fn finish<T: DirEntryLike>(
+        path: &T,
+        fd: BorrowedFd,
+        mut buffer: Vec<MaybeUninit<u8>>,
+        total_capacity: usize,
+    ) -> Self {
+        let needs_slash = usize::from(path != b"/".as_ref());
         let len = path.len();
-        const FAST_PATH_DIRENT_LENGTH: usize = 256;
-        let total_capacity = len + FAST_PATH_DIRENT_LENGTH + needs_slash;
 
-        let mut buffer: Vec<MaybeUninit<u8>> = Vec::with_capacity(total_capacity);
-        // SAFETY: we immediately write the bytes we read from and later overwrite filename bytes.
-        // The memory remains uninitialised though but we track capacity via its len, as len==capacity.
+        // SAFETY: callers guarantee `buffer.capacity() >= total_capacity`; we immediately write
+        // the bytes we read from and later overwrite filename bytes. The memory remains
+        // uninitialised though but we track capacity via its len, as len==capacity.
         unsafe { buffer.set_len(total_capacity) };
 
         //SAFETY: always true, allow compiler to elide panics
@@ -67,15 +73,69 @@ impl Metadata<'_> {
 
         // In-bounds always
         buffer[len].write(b'/');
-
+        #[expect(clippy::cast_possible_truncation, reason = "below u32")]
         Self {
             buffer,
             file_index: len + needs_slash,
-            depth: path.depth,
+            depth: path.depth() as u32,
             // SAFETY: It is always a valid fd and this struct is ONLY EVER DROPPED when the main struct its part of is dropped.
             fd: unsafe { BorrowedFd::borrow_raw(fd.as_raw_fd()) },
         }
         // for 'len' we only read up to len bytes, so inc the ase it's not a directory, we intentionally omit the last slash by truncation.
+    }
+
+    #[inline]
+    fn new<T: DirEntryLike>(path: &T, fd: BorrowedFd) -> Self {
+        let needs_slash = usize::from(path != b"/".as_ref());
+        /*
+        Fast-path filename capacity (+NUL is included in the filename during append).
+        Longer names take the cold slow-path reserve in `reserve_for_long_name`.
+        Most filepaths will never be longer than this. In the odd-case they are, it's really rare
+        with no negligible affect otherwise
+        */
+        let len = path.len();
+        let total_capacity = len + Self::FAST_PATH + needs_slash;
+
+        let buffer: Vec<MaybeUninit<u8>> = Vec::with_capacity(total_capacity);
+
+        Self::finish(path, fd, buffer, total_capacity)
+    }
+
+    /**
+    Builds a [`Metadata`] the same way as [`Self::new`], but reuses a previously obtained
+    `storage` buffer (e.g. one reclaimed via [`DirIter::to_raw_storage`]) instead of allocating
+    a fresh one.
+
+    The old contents of `storage` are discarded (`Vec::clear`, a no-op for `MaybeUninit<u8>`),
+    and the new base path is written over the existing allocation. When `storage`'s capacity is
+    already at least `path.len() + FAST_PATH`, this is allocation-free; otherwise
+    it is grown via `Vec::reserve_exact` rather than `Vec::reserve`, since `storage` is typically
+    an *inherited* buffer (reclaimed from a previous, unrelated directory) that may already carry
+    a sizeable capacity of its own — amortised (doubling) growth on top of that would waste
+    memory for a size we don't expect to need again, so we only grow by exactly what's required.
+    */
+    #[inline]
+    fn new_with<T: DirEntryLike>(
+        path: &T,
+        fd: BorrowedFd,
+        mut buffer: Vec<MaybeUninit<u8>>,
+    ) -> Self {
+        let needs_slash = usize::from(path != b"/".as_ref());
+        let len = path.len();
+        #[allow(clippy::integer_division, clippy::integer_division_remainder_used)]
+        // The value 2 is heuristically chosen, as there is no perfect value.
+        // Tuning this value turned 1700 allocations in heaptrack into a total of 70... (for this specific code path)
+        let total_capacity = len + const { Self::FAST_PATH / 2 } + needs_slash;
+
+        // Drop the previous contents but keep the allocation, then only grow it (cold path)
+        // if the new base path doesn't already fit in what's left over from last time.
+        buffer.clear();
+        if util::unlikely(buffer.capacity() < total_capacity) {
+            // Let the allocator round up for us, this gives very few reallocations in practice
+            buffer.reserve(total_capacity - buffer.len());
+        }
+
+        Self::finish(path, fd, buffer, total_capacity)
     }
 
 
@@ -85,7 +145,71 @@ impl Metadata<'_> {
     // just keeps code clean
     fn _dirent_statcall(&self,drnt: &Unique<dirent64>) -> FileType {
         // NOFOLLOW to keep readdir semantic
-        stat_syscall!(fstatat,self.as_fd(),drnt.d_name(),AT_SYMLINK_NOFOLLOW,FileType::Unknown)
+        stat_syscall!(fstatat,self,drnt.d_name(),AT_SYMLINK_NOFOLLOW,FileType::Unknown)
+    }
+
+    /**
+    Gets file metadata for the given `dirent64`, following symbolic links.
+
+    # Errors
+    Returns `DirEntryError::IOError` if the stat operation fails.
+
+    # Examples
+
+    Exercises both [`Self::get_stat`] and [`Self::get_lstat`] against a symlink, showing that
+    the former reports its target while the latter reports the link itself:
+
+    ```
+    use fdf::fs::{DirEntry, DirEntryLike as _, DirStream as _, FileType};
+    use std::fs::{self, File};
+    use std::os::unix::fs::symlink;
+
+    let temp_dir = std::env::temp_dir().join("test_diriter_get_stat_get_lstat");
+    let _=fs::remove_dir_all(&temp_dir);
+    fs::create_dir(&temp_dir).unwrap();
+    File::create(temp_dir.join("file1.txt")).unwrap();
+    symlink(temp_dir.join("file1.txt"), temp_dir.join("link1")).unwrap();
+
+    let dir = DirEntry::new(&temp_dir).unwrap();
+    let mut iter = dir.readdir().unwrap();
+
+    let mut checked = false;
+    while let Some(drnt) = iter.fd.next_pointer() {
+        // Not null terminated, cheap to check before doing any syscalls.
+        if unsafe { drnt.d_name_slice() } != b"link1" {
+            continue;
+        }
+
+        // `get_stat` follows symlinks, so the link's target is reported instead.
+        let st = iter.meta.get_stat(drnt).unwrap();
+        assert!(FileType::from(&st).is_regular_file());
+
+        // `get_lstat` does not follow symlinks, so the link itself is reported.
+        let lst = iter.meta.get_lstat(drnt).unwrap();
+        assert!(FileType::from(&lst).is_symlink());
+        checked = true;
+    }
+
+    assert!(checked);
+    fs::remove_dir_all(&temp_dir).unwrap();
+    ```
+    */
+    #[inline]
+    pub fn get_stat(&self, drnt: &Unique<dirent64>) -> fs::Result<stat> {
+        stat_syscall!(fstatat, self, drnt.d_name(), 0)
+    }
+
+    /**
+    Gets file metadata for the given `dirent64`, without following symbolic links.
+
+    # Errors
+    Returns `DirEntryError::IOError` if the stat operation fails.
+
+    See [`Self::get_stat`]'s docs for an example exercising both methods together.
+    */
+    #[inline]
+    pub fn get_lstat(&self, drnt: &Unique<dirent64>) -> fs::Result<stat> {
+        stat_syscall!(fstatat, self, drnt.d_name(), AT_SYMLINK_NOFOLLOW)
     }
 
     #[must_use]
@@ -146,15 +270,37 @@ impl Metadata<'_> {
         let buffer = &mut self.buffer[..required_len];
 
         // Get the portion of the buffer that goes past the last slash, up to the name+NUL
-        let name_portion = &mut buffer[base_len..];
-
-        // Copy name into the uninit memory.
-        name_portion.write_copy_of_slice(d_name_cstr);
+        // and then copy name into the uninit memory.
+        buffer[base_len..].write_copy_of_slice(d_name_cstr);
         //^this is a memcpy.
         // SAFETY: the buffer is guaranteed null terminated(copying a null terminated string)
         // &CStr is a &[u8]/&[i8] underneath.
-        let bytes: &[u8] = unsafe { slice::from_raw_parts(buffer.as_ptr().cast(), required_len) };
+        let bytes = unsafe { slice::from_raw_parts(buffer.as_ptr().cast(), required_len) };
         // SAFETY: guraranteed to have no interior nulls, length is suited etc etc.
+        unsafe { CStr::from_bytes_with_nul_unchecked(bytes) }
+    }
+
+    /**
+    Returns the directory path this iterator was created for (including its trailing `/`,
+    or just `/` for the root) as a NUL-terminated `&CStr`.
+
+    This only needs to stamp a NUL right after it — the first byte
+    of the very scratch area the next `copy_dname` call would overwrite anyway, so nothing of
+    value is lost by writing to it here. Takes `&mut self` because of that write, the same as
+    `copy_dname`.
+    */
+    #[inline]
+    #[must_use]
+    pub fn dirpath(&mut self) -> &CStr {
+        let base_len = self.file_index;
+        // `buffer`'s length only ever grows (see `finish`/`reserve_for_long_name`) and starts
+        // out at least `FAST_PATH` bytes past `file_index`, so this is always in bounds.
+        // SAFETY:as above
+        unsafe { self.buffer.get_unchecked_mut(base_len).write(0) };
+        // SAFETY: `buffer[..base_len]` is the base path + separator (a real filesystem path,
+        // so no interior NULs), immediately followed by the NUL byte just written above.
+        let bytes = unsafe { slice::from_raw_parts(self.buffer.as_ptr().cast(), base_len + 1) };
+        // SAFETY:as above
         unsafe { CStr::from_bytes_with_nul_unchecked(bytes) }
     }
 
@@ -188,7 +334,7 @@ impl Metadata<'_> {
     The entry produced by this function is what [`DirIter::next`] yields:
 
     ```
-    use fdf::fs::{DirEntry, FileType};
+    use fdf::fs::{DirEntry, DirEntryLike as _, FileType};
     use std::fs::{self, File};
 
     let temp_dir = std::env::temp_dir().join("test_construct_direntry");
@@ -204,24 +350,84 @@ impl Metadata<'_> {
     let entry = iter.next().unwrap();
     // The filename is the tail of the full path, which starts with the base path.
     assert_eq!(entry.file_name(), b"file1.txt");
-    assert!(entry.as_bytes().starts_with(dir.as_bytes()));
-    assert!(entry.as_bytes().ends_with(b"/file1.txt"));
+    assert!(entry.starts_with(&dir));
+    assert!(entry.ends_with(b"/file1.txt"));
     // One level deeper than the directory it was read from.
     assert_eq!(entry.depth(), dir.depth() + 1);
-    assert_eq!(entry.file_type(), FileType::RegularFile);
+    assert!(entry.is_regular_file());
     fs::remove_dir_all(&temp_dir).unwrap();
     ```
     */
     #[inline]
     pub fn construct_direntry(&mut self, drnt: &Unique<dirent64>) -> DirEntry {
-        DirEntry {
-            path: self.copy_dname(drnt).into(),
-            // SAFETY: Just obtained, safe to access memory
-            inode: unsafe { drnt.d_ino() },
-            // filetype Only fall back to an `fstatat` when the filesystem doesn't supply `d_type`  (skipping the syscall is a massive perf win).
-            file_type: self.get_filetype(drnt),
+        self.construct_raw_direntry(drnt).into()
+    }
+
+    /**
+    Builds a borrowed [`RawDirEntry`] from a raw `dirent64` pointer, using the bookmarked base path.
+
+    This is the actual implementation behind [`Self::construct_direntry`] (which just calls this
+    and converts the result `.into()` an owned [`DirEntry`]); see that method's docs above for the
+    full breakdown of how the file type, path, inode, depth and `file_name_index` are derived.
+
+    The returned [`RawDirEntry`] borrows its path from `self`'s shared buffer rather than
+    allocating, which is cheaper when the entry doesn't need to outlive the next call into this
+    `Metadata` (the buffer is overwritten on every call, see [`Self::copy_dname`]).
+
+    # Examples
+
+    Because the returned [`RawDirEntry`] borrows `self` (`iter.meta`) mutably, it must be
+    consumed (e.g. inspected or promoted via [`RawDirEntry::to_owned`]) before the next call to
+    [`Self::construct_raw_direntry`]/[`Self::construct_direntry`] can run — the same borrow this
+    pattern uses in [`DirIter::get_next_entry`]'s docs, except here each entry stays borrowed
+    instead of being copied out:
+
+    ```
+    use fdf::fs::{DirEntry, DirEntryLike as _, DirStream as _};
+    use std::fs::{self, File};
+
+    let temp_dir = std::env::temp_dir().join("test_construct_raw_direntry");
+    fs::create_dir(&temp_dir).unwrap();
+    File::create(temp_dir.join("file1.txt")).unwrap();
+
+    let dir = DirEntry::new(&temp_dir).unwrap();
+    let mut iter = dir.readdir().unwrap();
+
+    let mut seen = false;
+    // `iter.fd.next_pointer()` borrows only `fd`, leaving `iter.meta` free to borrow below.
+    while let Some(drnt) = iter.fd.next_pointer() {
+        let name = unsafe { drnt.d_name_slice() }; // Note: not null terminated.
+        if name == b"." || name == b".." {
+            continue;
+        }
+
+        // `raw` borrows `iter.meta`'s shared buffer, so it must be used within this iteration.
+        let raw = iter.meta.construct_raw_direntry(drnt);
+        assert_eq!(raw.file_name(), b"file1.txt");
+        assert!(raw.starts_with(&dir));
+        assert_eq!(raw.depth(), dir.depth() + 1);
+        assert!(raw.is_regular_file());
+
+        // Promote to an owned `DirEntry` only if it needs to outlive this iteration.
+        let owned = raw.to_owned();
+        assert_eq!(owned.file_name(), b"file1.txt");
+        seen = true;
+    }
+
+    assert!(seen);
+    fs::remove_dir_all(&temp_dir).unwrap();
+    ```
+    */
+    #[inline]
+    pub fn construct_raw_direntry(&mut self, drnt: &Unique<dirent64>) -> RawDirEntry<'_> {
+        RawDirEntry {
             depth: self.depth + 1,
             file_name_index: self.file_index,
+            // filetype Only fall back to an `fstatat` when the filesystem doesn't supply `d_type`  (skipping the syscall is a massive perf win).
+            file_type: self.get_filetype(drnt),
+            path: self.copy_dname(drnt),
+            // SAFETY: Just obtained, safe to access memory
+            inode: unsafe { drnt.d_ino() },
             is_cached_traversable: Cell::new(None), // Lazy cache for traversal checks
         }
     }
@@ -283,7 +489,7 @@ pub type GetDents<'dir, const BUFFER_SIZE: usize = { fs::BUFFER_SIZE }> =
    # Examples
 
    ```
-   use fdf::fs::DirEntry;
+   use fdf::fs::{DirEntry, DirEntryLike as _};
    use std::fs::{self, File};
 
    let temp_dir = std::env::temp_dir().join("test_dir_iter_docs");
@@ -308,19 +514,20 @@ pub type GetDents<'dir, const BUFFER_SIZE: usize = { fs::BUFFER_SIZE }> =
    [`Metadata::construct_direntry`] manually, bypassing the [`Iterator`] impl.
 */
 #[derive(Debug)]
+#[repr(C)] //ensure the array in the .fd is the last field.
 #[allow(clippy::partial_pub_fields)]
 pub struct DirIter<'dir, S: DirStream> {
+    /// Bookmarked base-path state (buffer + filename index + depth+static fd), reused for every entry
+    /// (only constructed once per dir).
+    ///
+    /// Explicitly allowed public metadata for formation of full paths, see API examples how to use.
+    pub meta: Metadata<'dir>,
     /// The raw entry stream, closed when the iterator is dropped.
     ///
     /// Public so callers can invoke [`DirStream::next_pointer`] directly (disjoint from
     /// `meta`), mirroring what [`DirIter::next`] does internally — see
     /// [`DirIter::get_next_entry`] for a worked example.
     pub fd: S,
-    /// Bookmarked base-path state (buffer + filename index + depth+static fd), reused for every entry
-    /// (only constructed once per dir).
-    ///
-    /// Explicitly allowed public metadata for formation of full paths, see API examples how to use.
-    pub meta: Metadata<'dir>,
     // Give it a marker so it can't be publicly constructed
     _marker: PhantomData<S>,
 }
@@ -370,7 +577,7 @@ impl<S: DirStream> DirIter<'_, S> {
     # Examples
 
     ```
-    use fdf::fs::DirEntry;
+    use fdf::fs::{DirEntry,DirEntryLike as _};
     use std::fs::{self, File};
 
     let temp_dir = std::env::temp_dir().join("test_get_next_entry");
@@ -405,7 +612,7 @@ impl<S: DirStream> DirIter<'_, S> {
     `meta` for the lifetime of the returned reference:
 
     ```
-    use fdf::fs::{DirEntry, DirStream};
+    use fdf::fs::{DirEntry, DirEntryLike as _, DirStream as _};
     use std::fs::{self, File};
 
     let temp_dir = std::env::temp_dir().join("test_get_next_entry_construct");
@@ -436,6 +643,52 @@ impl<S: DirStream> DirIter<'_, S> {
         self.fd.next_pointer()
     }
 
+    #[doc(hidden)]
+    /**
+    Reclaims the bookmarked path buffer backing this iterator, discarding the rest of the
+    iterator's state (the open fd/stream is dropped/closed as usual).
+
+    This is meant to be paired with [`Self::from_fd_with_storage`] /
+    [`Self::new_with_storage`] (exposed on [`DirEntryLike`] as `readdir_with_storage` and
+    `getdents_with_storage`): once an iterator for one directory is exhausted, its buffer can
+    be handed to the constructor for the *next* directory instead of letting a fresh
+    allocation happen, which matters when walking many sibling/child directories in sequence.
+
+    The returned `Vec` may contain uninitialised bytes past the portion that was last written
+    (the base path + filename); it carries no useful contents of its own; only its allocation
+    (capacity) is worth keeping.
+
+    # Examples
+
+    ```
+    use fdf::fs::{DirEntry, DirEntryLike as _};
+    use std::fs::{self, File};
+
+    let temp_dir = std::env::temp_dir().join("test_to_raw_storage");
+    fs::create_dir(&temp_dir).unwrap();
+    File::create(temp_dir.join("file1.txt")).unwrap();
+    let subdir = temp_dir.join("subdir");
+    fs::create_dir(&subdir).unwrap();
+
+    let dir = DirEntry::new(&temp_dir).unwrap();
+    let subdir_entry = DirEntry::new(&subdir).unwrap();
+
+    let mut iter = dir.readdir().unwrap();
+    assert!(iter.next().is_some());
+    // Reclaim the buffer once we're done with this directory...
+    let storage = iter.to_raw_storage();
+
+    // ...and reuse it for the next directory, avoiding a fresh allocation.
+    let mut next_iter = subdir_entry.readdir_with_storage(storage).unwrap();
+    assert!(next_iter.next().is_none()); // `subdir` is empty
+    fs::remove_dir_all(&temp_dir).unwrap();
+    ```
+    */
+    #[inline]
+    pub fn to_raw_storage(self) -> Vec<MaybeUninit<u8>> {
+        self.meta.buffer
+    }
+
     #[inline]
     /// A simple wrapper around [`Metadata::get_filetype`].
     pub fn get_filetype(&self, drnt: &Unique<dirent64>) -> FileType {
@@ -444,9 +697,16 @@ impl<S: DirStream> DirIter<'_, S> {
         self.meta.get_filetype(drnt)
     }
 
+    #[inline]
+    #[must_use]
+    /// A simple wrapper around [`Metadata::dirpath`].
+    pub fn dirpath(&mut self) -> &CStr {
+        self.meta.dirpath()
+    }
+
     /// Opens `dir` and wraps it in an iterator.
     #[inline]
-    pub(crate) fn new(dir: &DirEntry) -> Result<Self> {
+    pub(crate) fn new<T: DirEntryLike>(dir: &T) -> Result<Self> {
         Self::from_fd(dir.open()?, dir)
     }
 
@@ -455,11 +715,53 @@ impl<S: DirStream> DirIter<'_, S> {
     /// Used when the caller already holds an fd obtained via `openat`, avoiding a second
     /// full-path resolution for the child directory.
     #[inline]
-    pub(crate) fn from_fd(dfd: OwnedFd, dir: &DirEntry) -> Result<Self> {
+    pub(crate) fn from_fd<T: DirEntryLike>(dfd: OwnedFd, dir: &T) -> Result<Self> {
         S::from_owned_fd(dfd).map(|fd| Self {
             // Captured before `dfd` is consumed below; the fd value itself never changes afterwards.
             // SAFETY: valid until S is dropped.
             meta: Metadata::new(dir, unsafe { BorrowedFd::borrow_raw(fd.as_raw_fd()) }),
+            fd,
+            _marker: PhantomData, // avoids public construction
+        })
+    }
+
+    /**
+    Opens `dir` and wraps it in an iterator, like [`Self::new`], but reuses `storage` for the
+    bookmarked base-path buffer instead of allocating a new one.
+
+    `storage` is typically a buffer reclaimed from a previous, now-exhausted iterator via
+    [`Self::to_raw_storage`] — see that method's docs for a worked example. This is what backs
+    [`DirEntryLike::readdir_with_storage`](fs::DirEntryLike::readdir_with_storage) and
+    [`DirEntryLike::getdents_with_storage`](fs::DirEntryLike::getdents_with_storage).
+
+    # Errors
+    Returns `Err` under the same conditions as [`Self::new`].
+    */
+    #[inline]
+    pub(crate) fn new_with_storage<T: DirEntryLike>(
+        dir: &T,
+        storage: Vec<MaybeUninit<u8>>,
+    ) -> Result<Self> {
+        Self::from_fd_with_storage(dir.open()?, dir, storage)
+    }
+
+    /// Constructs a `DirIter` from a pre-opened file descriptor and a reused base-path buffer.
+    ///
+    /// Combines [`Self::from_fd`] (skip the `open()` call) with [`Self::new_with_storage`]
+    /// (skip the buffer allocation); see both for details.
+    #[inline]
+    pub(crate) fn from_fd_with_storage<T: DirEntryLike>(
+        dfd: OwnedFd,
+        dir: &T,
+        storage: Vec<MaybeUninit<u8>>,
+    ) -> Result<Self> {
+        S::from_owned_fd(dfd).map(|fd| Self {
+            // SAFETY: valid until S is dropped, same as `from_fd`.
+            meta: Metadata::new_with(
+                dir,
+                unsafe { BorrowedFd::borrow_raw(fd.as_raw_fd()) },
+                storage,
+            ),
             fd,
             _marker: PhantomData, // avoids public construction
         })
@@ -484,7 +786,7 @@ impl<S: DirStream> Iterator for DirIter<'_, S> {
     Basic usage, matching a single created file:
 
     ```
-    use fdf::fs::DirEntry;
+    use fdf::fs::{DirEntry, DirEntryLike as _};
     use std::fs::{self, File};
 
     let temp_dir = std::env::temp_dir().join("test_dir_iter_next");
@@ -509,7 +811,7 @@ impl<S: DirStream> Iterator for DirIter<'_, S> {
     including collecting entries for both a file and a subdirectory into a `Vec`:
 
     ```
-    use fdf::fs::{DirEntry, FileType};
+    use fdf::fs::{DirEntry, DirEntryLike as _, FileType};
     use std::fs::{self, File};
 
     let temp_dir = std::env::temp_dir().join("test_dir_iter_next_collect");

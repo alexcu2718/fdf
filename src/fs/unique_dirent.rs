@@ -6,13 +6,6 @@ use core::{
     slice,
 };
 
-/*
-impl From<DirEntry> for std::path::PathBuf {
-    #[inline]
-    fn from(entry: DirEntry) -> Self {
-        entry.as_os_str().into()
-    }
-} */
 impl Unique<dirent64> {
     #[inline(always)]
     #[must_use]

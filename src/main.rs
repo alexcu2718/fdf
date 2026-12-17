@@ -6,6 +6,7 @@ use fdf::walk::Finder;
 use fdf::{
     SearchConfigError, TraversalError,
     filters::{FileTypeFilter, SizeFilter, TimeFilter},
+    fs::DirEntryLike as _,
 };
 use std::env;
 use std::ffi::OsString;
@@ -54,6 +55,7 @@ struct Args {
         short = 's',
         long = "case-sensitive",
         default_value_t = true,
+        action = ArgAction::SetFalse,
         help = "Enable case-sensitive matching, defaults to false"
     )]
     case_insensitive: bool,

@@ -2,13 +2,14 @@
 use crate::{
     SearchConfigError, config,
     filters::{FileTypeFilter, SizeFilter, TimeFilter},
-    fs::DirEntry,
-    walk::{DirEntryFilter, FilterType, finder::Finder},
+    fs::RawDirEntry,
+    walk::finder::Finder,
 };
 
 use core::num::{NonZeroU32, NonZeroUsize};
 use dashmap::DashSet;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
+
 use std::{
     ffi::{OsStr, OsString},
     fs::metadata,
@@ -39,7 +40,7 @@ pub struct FinderBuilder {
     pub(crate) extension_match: Option<Box<[u8]>>,
     pub(crate) max_depth: Option<NonZeroU32>,
     pub(crate) follow_symlinks: bool,
-    pub(crate) filter: Option<DirEntryFilter>,
+    pub(crate) filter: Option<fn(&RawDirEntry<'_>) -> bool>,
     pub(crate) size_filter: Option<SizeFilter>,
     pub(crate) time_filter: Option<TimeFilter>,
     pub(crate) file_type: Option<FileTypeFilter>,
@@ -184,7 +185,7 @@ impl FinderBuilder {
 
     /// Set a custom filter
     #[must_use]
-    pub const fn filter(mut self, filter: Option<fn(&DirEntry) -> bool>) -> Self {
+    pub const fn filter(mut self, filter: Option<fn(&RawDirEntry<'_>) -> bool>) -> Self {
         self.filter = filter;
         self
     }
@@ -325,18 +326,6 @@ impl FinderBuilder {
             self.ignore_glob_patterns,
         )?;
 
-        let lambda: FilterType = |rconfig, rdir, rfilter, opt_fd| {
-            {
-                // arrange the filters by order of costliness
-                rconfig.matches_extension(&rdir.file_name())
-                    && rconfig.matches_path(rdir, !rconfig.file_name_only)
-                    && rconfig.matches_type_at(rdir, opt_fd.as_ref())
-                    && rconfig.matches_size_at(rdir, opt_fd.as_ref())
-                    && rconfig.matches_time_at(rdir, opt_fd.as_ref())
-                    && rfilter.is_none_or(|func| func(rdir)) // put the custom filter last because it's almost always unlikely
-            }
-        };
-
         let inode_cache: Option<DashSet<(u64, u64)>> = self.follow_symlinks.then(DashSet::new);
 
         let errors = self
@@ -346,13 +335,12 @@ impl FinderBuilder {
         Ok(Finder {
             root: resolved_root,
             search_config,
-            custom_filter: self.filter,
-            file_filter: lambda,
             starting_filesystem,
             inode_cache,
             errors,
             thread_count: self.thread_count,
             custom_ignore_matchers,
+            filter: self.filter,
         })
     }
 

@@ -514,19 +514,20 @@ pub type GetDents<'dir, const BUFFER_SIZE: usize = { fs::BUFFER_SIZE }> =
    [`Metadata::construct_direntry`] manually, bypassing the [`Iterator`] impl.
 */
 #[derive(Debug)]
+#[repr(C)] //ensure the array in the .fd is the last field.
 #[allow(clippy::partial_pub_fields)]
 pub struct DirIter<'dir, S: DirStream> {
+    /// Bookmarked base-path state (buffer + filename index + depth+static fd), reused for every entry
+    /// (only constructed once per dir).
+    ///
+    /// Explicitly allowed public metadata for formation of full paths, see API examples how to use.
+    pub meta: Metadata<'dir>,
     /// The raw entry stream, closed when the iterator is dropped.
     ///
     /// Public so callers can invoke [`DirStream::next_pointer`] directly (disjoint from
     /// `meta`), mirroring what [`DirIter::next`] does internally — see
     /// [`DirIter::get_next_entry`] for a worked example.
     pub fd: S,
-    /// Bookmarked base-path state (buffer + filename index + depth+static fd), reused for every entry
-    /// (only constructed once per dir).
-    ///
-    /// Explicitly allowed public metadata for formation of full paths, see API examples how to use.
-    pub meta: Metadata<'dir>,
     // Give it a marker so it can't be publicly constructed
     _marker: PhantomData<S>,
 }

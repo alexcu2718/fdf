@@ -603,12 +603,7 @@ mod tests {
             .unwrap()
             .file_name_index();
 
-        let std_entry: usize = (std::path::Path::new(file_path.as_os_str())
-            .parent()
-            .unwrap()
-            .as_os_str()
-            .len()
-            + 1) as _;
+        let std_entry: usize = (file_path.as_path().parent().unwrap().as_os_str().len() + 1) as _;
         assert_eq!(entry, std_entry);
 
         let _ = std::fs::remove_file(&file_path);
@@ -1890,5 +1885,39 @@ mod tests {
         assert_eq!(count(format!("{}", uid.wrapping_add(1))), 0);
 
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn test_gitignore_skips_non_utf8_lines_and_strips_bom() {
+        let temp_dir = temp_dir().join("gitignore_non_utf8_test");
+        let _ = fs::remove_dir_all(&temp_dir);
+        fs::create_dir_all(temp_dir.join(".git")).unwrap();
+
+        let mut contents = b"\xef\xbb\xbffirst.txt\n".to_vec();
+        contents.extend_from_slice(b"bad\xff\xfeline\n");
+        contents.extend_from_slice(b"after_bad.txt\n*.log\n");
+        fs::write(temp_dir.join(".gitignore"), contents).unwrap();
+        for name in ["first.txt", "after_bad.txt", "x.log", "kept.txt"] {
+            fs::write(temp_dir.join(name), "x").unwrap();
+        }
+
+        let mut names: Vec<Vec<u8>> = Finder::init(&temp_dir)
+            .respect_gitignore(true)
+            .build()
+            .unwrap()
+            .traverse()
+            .unwrap()
+            .filter(|entry| entry.is_regular_file())
+            .map(|entry| entry.file_name().to_vec())
+            .collect();
+        names.sort();
+
+        assert_eq!(
+            names,
+            vec![b"kept.txt".to_vec()],
+            "BOM line and rules after an undecodable line must still be honoured"
+        );
+
+        fs::remove_dir_all(&temp_dir).unwrap();
     }
 }

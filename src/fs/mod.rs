@@ -6,7 +6,7 @@ mod owned_dir;
 mod rawdirentry;
 mod types;
 mod unique_dirent;
-mod unix;
+pub(crate) mod unix;
 pub use dir_entry_like::DirEntryLike;
 pub(crate) use dir_entry_like::sealed;
 pub use owned_dir::{DirStream, OwnedDir};

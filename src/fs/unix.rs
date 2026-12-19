@@ -33,6 +33,19 @@ pub(crate) fn open_at<T: AsRawFd>(parent_fd: &T, child_name: &CStr) -> fs::Resul
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
+#[inline]
+pub(crate) fn open_file_at<T: AsRawFd>(parent_fd: &T, name: &CStr) -> fs::Result<OwnedFd> {
+    const FLAGS: c_int = O_CLOEXEC | O_NONBLOCK | O_RDONLY;
+
+    // SAFETY: name is null-terminated; parent_fd is a valid open directory fd.
+    let fd = unsafe { openat(parent_fd.as_raw_fd(), name.as_ptr(), FLAGS) };
+    if fd < 0 {
+        return Err(os_error!().into());
+    }
+    // SAFETY: checked for negative ret values
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
 /**
   Wrapper for direct getdents syscalls
 

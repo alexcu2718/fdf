@@ -16,7 +16,8 @@ use crossbeam_channel::{Receiver, SendError, Sender, bounded};
 use crossbeam_deque::{Injector, Steal, Stealer, Worker};
 use dashmap::DashSet;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
-use libc::{F_OK, faccessat};
+use std::fs::File;
+use std::io::{BufRead as _, BufReader, ErrorKind};
 use std::os::fd::{AsRawFd as _, BorrowedFd};
 use std::{
     ffi::OsStr,
@@ -491,25 +492,30 @@ impl Finder {
                 .is_none_or(|predicate| predicate(&RawDirEntry::from(dir)))
     }
 
-    #[inline]
-    fn check_exists(filedes: BorrowedFd, filename: &CStr) -> bool {
-        // SAFETY: null terminated
-
-        unsafe { faccessat(filedes.as_raw_fd(), filename.as_ptr(), F_OK, 0) == 0 }
-    }
-
+    ///Parses `<dir>/.gitignore`, opened relative to the directory's own fd.
     #[inline]
     fn parse_gitignore_file(base_dir: &Path, filedes: BorrowedFd) -> Option<Arc<Gitignore>> {
-        // Use a cheaper way to check if it exists
-        if !Self::check_exists(filedes, c".gitignore") {
-            return None;
-        }
-        // the below code creates a heap allocation just to open the file, then calls `libc::open` (unix) with a full path (extra time taken to walk the path,
-        // then most calls fail)
+        let file = File::from(crate::fs::unix::open_file_at(&filedes, c".gitignore").ok()?);
 
-        let ignore_file = base_dir.join(".gitignore");
         let mut builder = GitignoreBuilder::new(base_dir);
-        let _ = builder.add(ignore_file);
+        // Avoid using a full path look up in the internals of ignore
+        // Just read from the file and manually filter.
+        for (index, line_result) in BufReader::new(file).lines().enumerate() {
+            let raw_line = match line_result {
+                Ok(line) => line,
+                Err(err) if err.kind() == ErrorKind::InvalidData => continue, // not UTF-8, skip like `add`
+                Err(_) => break,
+            };
+            // Match Git's handling of .gitignore files
+            let line = if index == 0 {
+                raw_line.trim_start_matches('\u{feff}')
+            } else {
+                &raw_line
+            };
+            #[allow(clippy::let_underscore_must_use)]
+            // Invalid globs are skipped
+            let _ = builder.add_line(None, line);
+        }
 
         builder.build().ok().map(Arc::new)
     }

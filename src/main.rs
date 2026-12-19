@@ -1,7 +1,9 @@
 use clap::{ArgAction, CommandFactory as _, Parser, ValueHint, value_parser};
 use clap_complete::aot::{Shell, generate};
 use core::num::NonZeroUsize;
-use fdf::filters::{FileTypeFilterParser, SizeFilterParser, TimeFilterParser};
+use fdf::filters::{
+    FileTypeFilterParser, OwnerFilter, OwnerFilterParser, SizeFilterParser, TimeFilterParser,
+};
 use fdf::walk::Finder;
 use fdf::{
     SearchConfigError, TraversalError,
@@ -286,6 +288,31 @@ struct Args {
 )]
     time: Option<TimeFilter>,
 
+    /// Filter by owning user and/or group
+    ///
+    /// FORMAT:
+    ///   [user][:group]   Either side may be a name or a numeric id
+    ///   !                Prefix either side with ! to exclude instead of include
+    ///
+    /// EXAMPLES:
+    ///   --owner alice          Files owned by user alice
+    ///   --owner :staff         Files owned by group staff
+    ///   --owner alice:staff    Owned by alice AND group staff
+    ///   --owner '!root'        Files not owned by root
+    ///   --owner 1000:100       Numeric uid and gid
+    ///
+    /// Symlinks are matched on the link itself, not its target.
+    #[arg(
+    long = "owner",
+    short = 'o',
+    allow_hyphen_values = true,
+    value_name = "USER:GROUP",
+    value_parser = OwnerFilterParser,
+    help = "Filter by owning user and/or group ([user][:group], prefix with ! to exclude)",
+    verbatim_doc_comment
+)]
+    owner: Option<OwnerFilter>,
+
     #[arg(
     short = 't',
     long = "type",
@@ -359,6 +386,7 @@ fn main() -> Result<(), SearchConfigError> {
         .follow_symlinks(args.follow_symlinks)
         .filter_by_size(args.size)
         .filter_by_time(args.time)
+        .filter_by_owner(args.owner)
         .type_filter(args.type_of)
         .collect_errors(args.show_errors)
         .use_glob(args.glob)

@@ -1847,4 +1847,48 @@ mod tests {
 
         fs::remove_dir_all(&temp_dir).unwrap();
     }
+
+    #[test]
+    fn test_owner_filter() {
+        use crate::filters::OwnerFilter;
+        let dir = temp_dir().join("fdf_test_owner_filter");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        fs::write(dir.join("a.txt"), "a").unwrap();
+        fs::write(dir.join("sub/b.txt"), "b").unwrap();
+        symlink(dir.join("a.txt"), dir.join("link")).unwrap();
+
+        // SAFETY: trivial getters with no preconditions
+        let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
+        let count = |spec: String| {
+            let filter = OwnerFilter::from_string(&spec).unwrap();
+            Finder::init(&dir)
+                .filter_by_owner(Some(filter))
+                .build()
+                .unwrap()
+                .traverse()
+                .unwrap()
+                .count()
+        };
+        let total = Finder::init(&dir)
+            .build()
+            .unwrap()
+            .traverse()
+            .unwrap()
+            .count();
+        assert_eq!(total, 4); // a.txt, sub, sub/b.txt, link
+
+        assert_eq!(count(format!("{uid}")), total, "everything is owned by us");
+        assert_eq!(count(format!("{uid}:{gid}")), total);
+        assert_eq!(count(format!(":{gid}")), total);
+        assert_eq!(
+            count(format!("!{uid}")),
+            0,
+            "negated user excludes everything"
+        );
+        assert_eq!(count(format!("{uid}:!{gid}")), 0);
+        assert_eq!(count(format!("{}", uid.wrapping_add(1))), 0);
+
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }

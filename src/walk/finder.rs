@@ -478,6 +478,7 @@ impl Finder {
             && self.search_config.matches_type_at(dir, opt_fd.as_ref())
             && self.search_config.matches_size_at(dir, opt_fd.as_ref())
             && self.search_config.matches_time_at(dir, opt_fd.as_ref())
+            && self.search_config.matches_owner_at(dir, opt_fd.as_ref())
     }
 
     /// Applies custom file filtering logic, running the user-supplied predicate (if any) last

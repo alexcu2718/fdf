@@ -321,6 +321,7 @@ echo 'eval "$(fdf --generate bash)"' >> ~/.bashrc
 ```
 
 ```text
+
 Usage: fdf [OPTIONS] [PATTERN] [PATH]
 
 Arguments:
@@ -478,6 +479,22 @@ Options:
           - +1w:    modified more than 1 week ago
           - 1d..2h: modified between 1 day and 2 hours ago
 
+  -o, --owner <USER:GROUP>
+          Filter by owning user and/or group
+
+          FORMAT:
+            [user][:group]   Either side may be a name or a numeric id
+            !                Prefix either side with ! to exclude instead of include
+
+          EXAMPLES:
+            --owner alice          Files owned by user alice
+            --owner :staff         Files owned by group staff
+            --owner alice:staff    Owned by alice AND group staff
+            --owner '!root'        Files not owned by root
+            --owner 1000:100       Numeric uid and gid
+
+          Symlinks are matched on the link itself, not its target.
+
   -t, --type <TYPE_OF>
           Filter by file type
 
@@ -508,6 +525,7 @@ Options:
 
   -V, --version
           Print version
+
 
 ```
 

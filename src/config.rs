@@ -1,5 +1,5 @@
 use crate::SearchConfigError;
-use crate::filters::{FileTypeFilter, SizeFilter, TimeFilter};
+use crate::filters::{FileTypeFilter, OwnerFilter, SizeFilter, TimeFilter};
 use crate::fs::{DirEntryLike, FileType};
 use crate::util::glob_to_regex;
 use core::num::NonZeroU32;
@@ -134,6 +134,13 @@ pub struct SearchConfig {
     pub(crate) time_filter: Option<TimeFilter>,
 
     /**
+    Filter based on the owning user and/or group
+
+    If `Some`, only entries whose owner/group satisfy the filter are included.
+    */
+    pub(crate) owner_filter: Option<OwnerFilter>,
+
+    /**
     Whether to respect `.gitignore` files during traversal.
 
     When true, entries ignored by inherited `.gitignore` rules are skipped.
@@ -166,6 +173,7 @@ impl SearchConfig {
         size_filter: Option<SizeFilter>,
         type_filter: Option<FileTypeFilter>,
         time_filter: Option<TimeFilter>,
+        owner_filter: Option<OwnerFilter>,
         use_glob: bool,
         and_patterns: Vec<String>,
         respect_gitignore: bool,
@@ -273,6 +281,7 @@ impl SearchConfig {
             size_filter,
             type_filter,
             time_filter,
+            owner_filter,
             respect_gitignore,
             ignore_match,
         })
@@ -492,6 +501,34 @@ impl SearchConfig {
             .and_then(|datetime| datetime.timestamp_nanos_opt())
             .and_then(|nanos| UNIX_EPOCH.checked_add(Duration::from_nanos(nanos.cast_unsigned())))
             .is_some_and(|systime| time_filter.matches_time(systime))
+    }
+
+    /// Applies the owner/group filter using a path-based `lstat` (the entry itself, not a symlink target).
+    #[inline]
+    #[must_use]
+    pub fn matches_owner<T: DirEntryLike>(&self, entry: &T) -> bool {
+        let Some(owner_filter) = self.owner_filter else {
+            return true; // No filter means always match
+        };
+        entry
+            .get_lstat()
+            .is_ok_and(|st| owner_filter.matches_ids(st.st_uid, st.st_gid))
+    }
+
+    /// As [`Self::matches_owner`], but stats relative to the directory fd when available.
+    #[inline]
+    #[must_use]
+    pub(crate) fn matches_owner_at<D: DirEntryLike, T: AsRawFd>(
+        &self,
+        entry: &D,
+        opt_fd: Option<&T>,
+    ) -> bool {
+        let Some(owner_filter) = self.owner_filter else {
+            return true;
+        };
+        opt_fd
+            .map_or_else(|| entry.get_lstat(), |fd| entry.get_lstatat(fd))
+            .is_ok_and(|st| owner_filter.matches_ids(st.st_uid, st.st_gid))
     }
 
     /// Checks if the path or file name matches the regex filter

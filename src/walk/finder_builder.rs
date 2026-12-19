@@ -1,7 +1,7 @@
 #![allow(clippy::missing_inline_in_public_items)]
 use crate::{
     SearchConfigError, config,
-    filters::{FileTypeFilter, SizeFilter, TimeFilter},
+    filters::{FileTypeFilter, OwnerFilter, SizeFilter, TimeFilter},
     fs::RawDirEntry,
     walk::finder::Finder,
 };
@@ -43,6 +43,7 @@ pub struct FinderBuilder {
     pub(crate) filter: Option<fn(&RawDirEntry<'_>) -> bool>,
     pub(crate) size_filter: Option<SizeFilter>,
     pub(crate) time_filter: Option<TimeFilter>,
+    pub(crate) owner_filter: Option<OwnerFilter>,
     pub(crate) file_type: Option<FileTypeFilter>,
     pub(crate) collect_errors: bool,
     pub(crate) use_glob: bool,
@@ -75,6 +76,7 @@ impl FinderBuilder {
             filter: None,
             size_filter: None,
             time_filter: None,
+            owner_filter: None,
             file_type: None,
             collect_errors: false,
             use_glob: false,
@@ -164,6 +166,13 @@ impl FinderBuilder {
     #[must_use]
     pub const fn filter_by_size(mut self, size_of: Option<SizeFilter>) -> Self {
         self.size_filter = size_of;
+        self
+    }
+
+    /// Sets filtering by owning user and/or group.
+    #[must_use]
+    pub const fn filter_by_owner(mut self, owner_of: Option<OwnerFilter>) -> Self {
+        self.owner_filter = owner_of;
         self
     }
 
@@ -319,6 +328,7 @@ impl FinderBuilder {
             self.size_filter,
             self.file_type,
             self.time_filter,
+            self.owner_filter,
             self.use_glob,
             self.and_patterns,
             self.respect_gitignore,

@@ -8,7 +8,6 @@ use core::{
     ffi::CStr,
     mem::{self, MaybeUninit},
     num::{NonZeroU32, NonZeroUsize},
-    ops::Deref,
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use crossbeam_channel::{Receiver, SendError, Sender, bounded};
@@ -164,14 +163,6 @@ impl IgnoreContext {
             matcher,
             repo_active,
         })
-    }
-}
-
-impl Deref for IgnoreContext {
-    type Target = Self;
-
-    fn deref(&self) -> &Self::Target {
-        self
     }
 }
 

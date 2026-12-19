@@ -101,7 +101,8 @@ impl BatchSender {
 // on drop, we need to flush the buffers.
 impl Drop for BatchSender {
     fn drop(&mut self) {
-        if self.flush().is_err() {}
+        #[allow(clippy::let_underscore_must_use)]
+        let _ = self.flush();
     }
 }
 
@@ -734,7 +735,7 @@ impl Finder {
         // constructing the `BorrowedFd` this way (instead of borrowing `entries.fd` directly) avoids
         // holding a borrow of `entries` across the raw-pointer loop below.
         let fd = unsafe { BorrowedFd::borrow_raw(entries.as_raw_fd()) };
-        let opt_fd = Some(fd); //dirty hack, need to revisit my approach
+        let opt_fd = Some(fd);
 
         // I need to figure out how to use 'openat' style on opening queued file descriptors
         // Unfortunately queueing file descriptors will fail once file descriptors go past ulimit

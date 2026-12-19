@@ -69,7 +69,7 @@ impl Metadata<'_> {
         unsafe { assert_unchecked(buffer.len() > len) };
 
         // (this is internally a `memcpy`)
-        buffer[..len].write_copy_of_slice(path);
+        buffer[..len].write_copy_of_slice(path.as_bytes());
 
         // In-bounds always
         buffer[len].write(b'/');

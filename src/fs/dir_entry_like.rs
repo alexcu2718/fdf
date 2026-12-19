@@ -6,7 +6,6 @@ use chrono::{DateTime, Utc};
 use core::cell::Cell;
 use core::ffi::{CStr, c_char};
 use core::mem::MaybeUninit;
-use core::ops::Deref;
 use core::slice;
 use libc::{
     AT_FDCWD, AT_SYMLINK_NOFOLLOW, F_OK, R_OK, W_OK, X_OK, access, faccessat, free, fstatat, lstat,
@@ -67,7 +66,7 @@ impl sealed::Sealed for RawDirEntry<'_> {
 /// so generic traversal/filtering code can operate over either representation.
 pub trait DirEntryLike:
     sealed::Sealed
-    + Deref<Target = [u8]>
+   // + Deref<Target = [u8]>
     + AsRef<[u8]>
     + AsRef<Path>
     + AsRef<CStr>
@@ -664,7 +663,7 @@ pub trait DirEntryLike:
     */
     #[inline]
     fn as_str(&self) -> core::result::Result<&str, core::str::Utf8Error> {
-        core::str::from_utf8(self)
+        core::str::from_utf8(self.as_bytes())
     }
 
     /// Returns the underlying path as a `Path`
@@ -676,14 +675,14 @@ pub trait DirEntryLike:
     /// Returns the underlying path as an `OsStr`
     #[inline]
     fn as_os_str(&self) -> &OsStr {
-        OsStr::from_bytes(self)
+        OsStr::from_bytes(self.as_bytes())
     }
 
     // Converts to a lossy string for ease of use
     #[inline]
     #[must_use]
     fn to_string_lossy(&self) -> std::borrow::Cow<'_, str> {
-        String::from_utf8_lossy(self)
+        String::from_utf8_lossy(self.as_bytes())
     }
 
     /// Cost free check for block devices

@@ -6,8 +6,7 @@ use crate::{
 };
 use core::{
     ffi::CStr,
-    mem,
-    mem::MaybeUninit,
+    mem::{self, MaybeUninit},
     num::{NonZeroU32, NonZeroUsize},
     ops::Deref,
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -16,11 +15,11 @@ use crossbeam_channel::{Receiver, SendError, Sender, bounded};
 use crossbeam_deque::{Injector, Steal, Stealer, Worker};
 use dashmap::DashSet;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
-use std::fs::File;
-use std::io::{BufRead as _, BufReader, ErrorKind};
-use std::os::fd::{AsRawFd as _, BorrowedFd};
 use std::{
     ffi::OsStr,
+    fs::File,
+    io::{BufRead as _, BufReader, ErrorKind},
+    os::fd::{AsRawFd as _, BorrowedFd},
     path::Path,
     sync::{Arc, Mutex},
     thread,
@@ -665,7 +664,7 @@ impl Finder {
     }
     #[inline]
     fn matches_ignore_path<T: DirEntryLike>(&self, dir: &T) -> bool {
-        self.search_config.matches_ignore_path(dir)
+        self.search_config.matches_ignore_path(dir.as_bytes())
     }
 
     #[inline]

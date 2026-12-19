@@ -15,9 +15,7 @@ mod tests {
     use crate::fs::{DirEntry, DirEntryLike, FileType};
     use crate::walk::Finder;
     use chrono::{Duration as ChronoDuration, Utc};
-    use env_home::env_home_dir;
-    use filetime::{FileTime, set_file_times};
-    use std::env::temp_dir;
+    use std::env::{home_dir, temp_dir};
     use std::ffi::OsStr;
     use std::ffi::OsString;
     use std::fs;
@@ -33,6 +31,16 @@ mod tests {
 
     use rand::rngs::StdRng;
     use rand::{Rng, RngExt, SeedableRng, rng};
+
+    fn set_mtime(path: &Path, time: SystemTime) {
+        let times = fs::FileTimes::new().set_accessed(time).set_modified(time);
+        fs::OpenOptions::new()
+            .write(true)
+            .open(path)
+            .expect("failed to open file to set time")
+            .set_times(times)
+            .expect("failed to set file time");
+    }
 
     #[allow(dead_code)]
     #[repr(C)]
@@ -304,10 +312,10 @@ mod tests {
 
         // Jan 1, 2000 UTC
         let custom_secs = 946684800; // seconds since epoch
-        let custom_ft = FileTime::from_unix_time(custom_secs, 0);
+        let custom_time = UNIX_EPOCH + Duration::from_secs(custom_secs as u64);
 
         // Apply custom time
-        set_file_times(&file_path, custom_ft, custom_ft).expect("failed to set file time");
+        set_mtime(&file_path, custom_time);
 
         let dt = DirEntry::new(file_path.as_os_str())
             .unwrap()
@@ -1207,10 +1215,7 @@ mod tests {
     #[allow(unused)]
     fn test_home() {
         let pattern: &str = ".";
-        //let home_dir = std::env::home_dir();
-
-        let home_dir = env_home_dir();
-        if let Some(ref hd) = home_dir {
+        if let Some(hd) = home_dir() {
             let finder = Finder::init(hd.as_os_str())
                 .pattern(pattern)
                 .keep_hidden(true)
@@ -1228,8 +1233,7 @@ mod tests {
     fn test_home_extension() {
         let pattern: &str = ".";
 
-        let home_dir = env_home_dir();
-        if let Some(ref hd) = home_dir {
+        if let Some(hd) = home_dir() {
             let finder = Finder::init(hd.as_os_str())
                 .pattern(pattern)
                 .extension("c")
@@ -1248,8 +1252,7 @@ mod tests {
     fn test_home_extension_symlink() {
         let pattern: &str = ".";
 
-        let home_dir = env_home_dir();
-        if let Some(ref hd) = home_dir {
+        if let Some(hd) = home_dir() {
             let finder = Finder::init(hd.as_os_str())
                 .pattern(pattern)
                 .follow_symlinks(true)
@@ -1268,9 +1271,7 @@ mod tests {
     #[allow(unused)]
     fn test_home_symlink() {
         let pattern: &str = ".";
-        //let home_dir = std::env::home_dir();
-        let home_dir = env_home_dir();
-        if let Some(ref hd) = home_dir {
+        if let Some(hd) = home_dir() {
             let finder = Finder::init(hd.as_os_str())
                 .pattern(pattern)
                 .keep_hidden(true)
@@ -1288,10 +1289,7 @@ mod tests {
     #[allow(unused)]
     fn test_home_nonhidden() {
         let pattern: &str = ".";
-        //let home_dir = std::env::home_dir(); //deprecation shit.
-
-        let home_dir = env_home_dir();
-        if let Some(ref hd) = home_dir {
+        if let Some(hd) = home_dir() {
             let finder = Finder::init(hd.as_os_str())
                 .pattern(pattern)
                 .keep_hidden(false)
@@ -1471,17 +1469,13 @@ mod tests {
         let old_file = temp_dir.join("old_file.txt");
         fs::write(&old_file, "old content").unwrap();
         let two_days_ago = SystemTime::now() - Duration::from_secs(2 * 86400);
-        let two_days_ago_secs = two_days_ago.duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
-        let old_time = FileTime::from_unix_time(two_days_ago_secs, 0);
-        set_file_times(&old_file, old_time, old_time).unwrap();
+        set_mtime(&old_file, two_days_ago);
 
         // 1 hour ago
         let recent_file = temp_dir.join("recent_file.txt");
         fs::write(&recent_file, "recent content").unwrap();
         let one_hour_ago = SystemTime::now() - Duration::from_secs(3600);
-        let one_hour_ago_secs = one_hour_ago.duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
-        let recent_time = FileTime::from_unix_time(one_hour_ago_secs, 0);
-        set_file_times(&recent_file, recent_time, recent_time).unwrap();
+        set_mtime(&recent_file, one_hour_ago);
 
         // last 2 hours
         let filter = TimeFilter::from_string("-2h").unwrap();
@@ -1532,28 +1526,19 @@ mod tests {
         let mid_file = temp_dir.join("mid_file.txt");
         fs::write(&mid_file, "mid content").unwrap();
         let twelve_hours_ago = SystemTime::now() - Duration::from_secs(12 * 3600);
-        let twelve_hours_ago_secs = twelve_hours_ago
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs() as i64;
-        let mid_time = FileTime::from_unix_time(twelve_hours_ago_secs, 0);
-        set_file_times(&mid_file, mid_time, mid_time).unwrap();
+        set_mtime(&mid_file, twelve_hours_ago);
 
         //  (1 hour ago - should NOT be in range)
         let recent_file = temp_dir.join("recent_file.txt");
         fs::write(&recent_file, "recent content").unwrap();
         let one_hour_ago = SystemTime::now() - Duration::from_secs(3600);
-        let one_hour_ago_secs = one_hour_ago.duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
-        let recent_time = FileTime::from_unix_time(one_hour_ago_secs, 0);
-        set_file_times(&recent_file, recent_time, recent_time).unwrap();
+        set_mtime(&recent_file, one_hour_ago);
 
         // (2 days ago - should NOT be in range)
         let old_file = temp_dir.join("old_file.txt");
         fs::write(&old_file, "old content").unwrap();
         let two_days_ago = SystemTime::now() - Duration::from_secs(2 * 86400);
-        let two_days_ago_secs = two_days_ago.duration_since(UNIX_EPOCH).unwrap().as_secs() as i64;
-        let old_time = FileTime::from_unix_time(two_days_ago_secs, 0);
-        set_file_times(&old_file, old_time, old_time).unwrap();
+        set_mtime(&old_file, two_days_ago);
 
         // modified between 1 day and 6 hours ago
         let filter = TimeFilter::from_string("1d..6h").unwrap();

@@ -41,13 +41,11 @@ mimalloc = ["dep:mimalloc"]
 
 [dev-dependencies]
 rand = "0.10.0"
-env_home = "0.1.0" #due to deprecated homedir in stdlib
 criterion = { version = "0.8.2", features = [
   "cargo_bench_support",
   "real_blackbox",
   "html_reports",
 ] }
-filetime = "0.2"
 
 [profile.dev]
 opt-level = 0

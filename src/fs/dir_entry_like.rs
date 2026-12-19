@@ -88,7 +88,7 @@ pub trait DirEntryLike:
     /// Returns how many directory levels deep this entry is relative to the search root.
     /// The root's direct children are at depth `1` (implementation-dependent base case).
     /// Used to enforce `--max-depth`/`--min-depth` style traversal limits.
-    fn depth(&self) -> usize;
+    fn depth(&self) -> u32;
     /// Checks if a symlink points to a traversible directory, caching the result.
     #[inline]
     fn check_symlink_traversablility(&self) -> bool {
@@ -160,7 +160,6 @@ pub trait DirEntryLike:
     ```
     */
     #[inline]
-    #[allow(clippy::cast_possible_truncation)]
     fn to_full_path(&self) -> fs::Result<DirEntry> {
         self.get_realpath(|full_path| {
             let (file_type, ino) = if self.is_symlink() {
@@ -176,7 +175,7 @@ pub trait DirEntryLike:
                 path: full_path.into(),
                 file_type,
                 inode: ino,
-                depth: self.depth() as u32,
+                depth: self.depth(),
                 file_name_index,
                 is_cached_traversable: Cell::new(Some(file_type.is_dir())),
             })
@@ -1278,8 +1277,7 @@ impl<T: DirEntryLike> From<&T> for DirEntry {
         Self {
             path: entry.as_cstr().into(),
             inode: entry.ino(),
-            #[allow(clippy::cast_possible_truncation, reason = "depth fits in u32")]
-            depth: entry.depth() as u32,
+            depth: entry.depth(),
             file_type: entry.file_type(),
             is_cached_traversable: Cell::new(entry.traversable_cache().get()),
             file_name_index: entry.file_name_index(),
@@ -1293,8 +1291,7 @@ impl<'drnt, T: DirEntryLike> From<&'drnt T> for RawDirEntry<'drnt> {
         Self {
             path: entry.as_cstr(),
             inode: entry.ino(),
-            #[allow(clippy::cast_possible_truncation, reason = "depth fits in u32")]
-            depth: entry.depth() as u32,
+            depth: entry.depth(),
             file_type: entry.file_type(),
             is_cached_traversable: Cell::new(entry.traversable_cache().get()),
             file_name_index: entry.file_name_index(),

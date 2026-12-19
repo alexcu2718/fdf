@@ -472,14 +472,13 @@ impl Finder {
     #[inline]
     fn matches_filters<T: DirEntryLike>(&self, dir: &T, opt_fd: Option<BorrowedFd>) -> bool {
         // arrange the filters by order of costliness
-        self.search_config.matches_extension(&dir.file_name())
-            && self
-                .search_config
-                .matches_path(dir, !self.search_config.file_name_only)
-            && self.search_config.matches_type_at(dir, opt_fd.as_ref())
-            && self.search_config.matches_size_at(dir, opt_fd.as_ref())
-            && self.search_config.matches_time_at(dir, opt_fd.as_ref())
-            && self.search_config.matches_owner_at(dir, opt_fd.as_ref())
+        let config = &self.search_config;
+        config.matches_extension(&dir.file_name())
+            && config.matches_path(dir, !self.search_config.file_name_only)
+            && config.matches_type_at(dir, opt_fd.as_ref())
+            && config.matches_size_at(dir, opt_fd.as_ref())
+            && config.matches_time_at(dir, opt_fd.as_ref())
+            && config.matches_owner_at(dir, opt_fd.as_ref())
     }
 
     /// Applies custom file filtering logic, running the user-supplied predicate (if any) last
@@ -666,7 +665,7 @@ impl Finder {
     }
     #[inline]
     fn matches_ignore_path<T: DirEntryLike>(&self, dir: &T) -> bool {
-        self.search_config.matches_ignore_path(dir.as_bytes())
+        self.search_config.matches_ignore_path(dir)
     }
 
     #[inline]

@@ -73,11 +73,10 @@ impl Metadata<'_> {
 
         // In-bounds always
         buffer[len].write(b'/');
-        #[expect(clippy::cast_possible_truncation, reason = "below u32")]
         Self {
             buffer,
             file_index: len + needs_slash,
-            depth: path.depth() as u32,
+            depth: path.depth(),
             // SAFETY: It is always a valid fd and this struct is ONLY EVER DROPPED when the main struct its part of is dropped.
             fd: unsafe { BorrowedFd::borrow_raw(fd.as_raw_fd()) },
         }

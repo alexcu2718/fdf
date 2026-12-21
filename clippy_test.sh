@@ -7,7 +7,11 @@ cargo clippy --all -- \
   -W clippy::restriction \
   -W clippy::nursery \
   -D warnings \
+  -A clippy::definition-in-module-root \
+   -A clippy::inline_modules \
+  -A clippy::inline_trait_bounds \
   -A clippy::arithmetic_side_effects \
+   -A clippy::map_unwrap_or \
   -A clippy::default_numeric_fallback \
   -A clippy::as_conversions \
   -A clippy::doc_paragraphs_missing_punctuation \

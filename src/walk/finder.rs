@@ -1,25 +1,24 @@
 use crate::{
     DirEntryError, SearchConfig, SearchConfigError, TraversalError,
-    fs::{DirEntry, DirEntryLike, DirStream as _, FileType},
+    fs::{DirEntry, DirEntryLike, DirStream as _, FileType, RawDirEntry},
     util::PrinterBuilder,
     walk::finder_builder::FinderBuilder,
 };
 use core::{
     ffi::CStr,
-    mem,
-    mem::MaybeUninit,
+    mem::{self, MaybeUninit},
     num::{NonZeroU32, NonZeroUsize},
-    ops::Deref,
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use crossbeam_channel::{Receiver, SendError, Sender, bounded};
 use crossbeam_deque::{Injector, Steal, Stealer, Worker};
 use dashmap::DashSet;
 use ignore::gitignore::{Gitignore, GitignoreBuilder};
-use libc::{F_OK, faccessat};
-use std::os::fd::{AsRawFd as _, BorrowedFd};
 use std::{
     ffi::OsStr,
+    fs::File,
+    io::{BufRead as _, BufReader, ErrorKind},
+    os::fd::{AsRawFd as _, BorrowedFd},
     path::Path,
     sync::{Arc, Mutex},
     thread,
@@ -52,6 +51,8 @@ pub struct Finder {
     pub(crate) thread_count: NonZeroUsize,
     /// Custom ignore-file matchers added via CLI (`--ignore-file`).
     pub(crate) custom_ignore_matchers: Vec<Arc<Gitignore>>,
+    /// Optional custom filter function applied to candidate entries
+    pub(crate) filter: Option<fn(&RawDirEntry<'_>) -> bool>,
 }
 
 /// Maximum size of a result batch before flushing to the receiver.
@@ -100,7 +101,8 @@ impl BatchSender {
 // on drop, we need to flush the buffers.
 impl Drop for BatchSender {
     fn drop(&mut self) {
-        if self.flush().is_err() {}
+        #[allow(clippy::let_underscore_must_use)]
+        let _ = self.flush();
     }
 }
 
@@ -162,14 +164,6 @@ impl IgnoreContext {
             matcher,
             repo_active,
         })
-    }
-}
-
-impl Deref for IgnoreContext {
-    type Target = Self;
-
-    fn deref(&self) -> &Self::Target {
-        self
     }
 }
 
@@ -437,9 +431,7 @@ impl Finder {
     /// Determines if a directory should be sent through the channel
     #[inline]
     fn should_send_dir<T: DirEntryLike>(&self, dir: &T) -> bool {
-        // use a placeholder type since it doesnt matter
-        dir.depth() != 0 && self.file_filter(dir, None)
-        // Don't send root
+        dir.depth() != 0 && self.matches_name_filters(dir) && self.matches_entry_filters(dir, None)
     }
 
     /// Determines if a directory should be traversed and caches the result
@@ -463,46 +455,53 @@ impl Finder {
         // Some efficient boolean short circuits here to avoid checking
     }
 
-    /// Applies the configured search-criteria filters (extension, path, type, size, time) to
-    /// an entry. Generic over [`DirEntryLike`] so it can run on borrowed entries before any
-    /// allocation of an owned [`DirEntry`] takes place.
+    /// Check the extension and filename or full path without accessing metadata.
     #[inline]
-    fn matches_filters<T: DirEntryLike>(&self, dir: &T, opt_fd: Option<BorrowedFd>) -> bool {
-        // arrange the filters by order of costliness
-        self.search_config.matches_extension(&dir.file_name())
+    fn matches_name_filters<T: DirEntryLike>(&self, dir: &T) -> bool {
+        let config = &self.search_config;
+        config.matches_extension(&dir.file_name())
+            && config.matches_path(dir, !config.file_name_only)
+    }
+
+    /// Check type and metadata after ignore rules, running the user predicate last.
+    #[inline]
+    fn matches_entry_filters<T: DirEntryLike>(
+        &self,
+        dir: &T,
+        opt_fd: Option<BorrowedFd<'_>>,
+    ) -> bool {
+        let config = &self.search_config;
+        config.matches_type_at(dir, opt_fd.as_ref())
+            && config.matches_metadata_at(dir, opt_fd.as_ref())
             && self
-                .search_config
-                .matches_path(dir, !self.search_config.file_name_only)
-            && self.search_config.matches_type_at(dir, opt_fd.as_ref())
-            && self.search_config.matches_size_at(dir, opt_fd.as_ref())
-            && self.search_config.matches_time_at(dir, opt_fd.as_ref())
+                .filter
+                .is_none_or(|predicate| predicate(&RawDirEntry::from(dir)))
     }
 
-    /// Applies custom file filtering logic
-    #[inline]
-    fn file_filter<T: DirEntryLike>(&self, dir: &T, opt_fd: Option<BorrowedFd<'_>>) -> bool {
-        self.matches_filters(dir, opt_fd)
-    }
-
-    #[inline]
-    fn check_exists(filedes: BorrowedFd, filename: &CStr) -> bool {
-        // SAFETY: null terminated
-
-        unsafe { faccessat(filedes.as_raw_fd(), filename.as_ptr(), F_OK, 0) == 0 }
-    }
-
+    ///Parses `<dir>/.gitignore`, opened relative to the directory's own fd.
     #[inline]
     fn parse_gitignore_file(base_dir: &Path, filedes: BorrowedFd) -> Option<Arc<Gitignore>> {
-        // Use a cheaper way to check if it exists
-        if !Self::check_exists(filedes, c".gitignore") {
-            return None;
-        }
-        // the below code creates a heap allocation just to open the file, then calls `libc::open` (unix) with a full path (extra time taken to walk the path,
-        // then most calls fail)
+        let file = File::from(crate::fs::unix::open_file_at(&filedes, c".gitignore").ok()?);
 
-        let ignore_file = base_dir.join(".gitignore");
         let mut builder = GitignoreBuilder::new(base_dir);
-        let _ = builder.add(ignore_file);
+        // Avoid using a full path look up in the internals of ignore
+        // Just read from the file and manually filter.
+        for (index, line_result) in BufReader::new(file).lines().enumerate() {
+            let raw_line = match line_result {
+                Ok(line) => line,
+                Err(err) if err.kind() == ErrorKind::InvalidData => continue, // not UTF-8, skip like `add`
+                Err(_) => break,
+            };
+            // Match Git's handling of .gitignore files
+            let line = if index == 0 {
+                raw_line.trim_start_matches('\u{feff}')
+            } else {
+                &raw_line
+            };
+            #[allow(clippy::let_underscore_must_use)]
+            // Invalid globs are skipped
+            let _ = builder.add_line(None, line);
+        }
 
         builder.build().ok().map(Arc::new)
     }
@@ -710,9 +709,6 @@ impl Finder {
             return;
         }
         // a macro to select the best implementation for your device (simplifying the code here)
-        // On Linux/Android/Solaris/Illumos/etc, use getdents
-        // on MacOS/FreeBSD, use getdirentries(64)
-        // Otherwise use readdir
         //
         // Reuse the buffer reclaimed from the last directory this worker processed when one is
         // available, instead of always allocating a fresh one.
@@ -732,7 +728,7 @@ impl Finder {
         // constructing the `BorrowedFd` this way (instead of borrowing `entries.fd` directly) avoids
         // holding a borrow of `entries` across the raw-pointer loop below.
         let fd = unsafe { BorrowedFd::borrow_raw(entries.as_raw_fd()) };
-        let opt_fd = Some(fd); //dirty hack, need to revisit my approach
+        let opt_fd = Some(fd);
 
         // I need to figure out how to use 'openat' style on opening queued file descriptors
         // Unfortunately queueing file descriptors will fail once file descriptors go past ulimit
@@ -753,14 +749,16 @@ impl Finder {
 
             let traversable = self.should_traverse(&entry, opt_fd);
 
+            // Reject nonmatches before ignore checks, but still search nonmatching directories.
             if !self.keep_hidden(&entry)
+                || (!traversable && !self.matches_name_filters(&entry))
                 || self.should_ignore_entry(&entry, current_ignore_ctx.as_deref(), traversable)
-                || (!traversable && !self.file_filter(&entry, opt_fd))
+                || (!traversable && !self.matches_entry_filters(&entry, opt_fd))
             {
                 continue;
             }
 
-            // Single conversion/allocation site, shared by both the traverse and send paths.
+            // Single conversion/allocation site,
             let owned: DirEntry = entry.into();
             if traversable {
                 if !ctx.enqueue_dir(owned, current_ignore_ctx.as_ref()) {
@@ -778,8 +776,6 @@ impl Finder {
         }
 
         // Reclaim this directory's buffer for the next one this worker thread processes,
-        // regardless of how the loop above ended (`fd`/`opt_fd` are raw-fd copies, not borrows
-        // of `entries`, so this is the last use of `entries` either way).
         *storage = Some(entries.to_raw_storage());
 
         if should_abort {

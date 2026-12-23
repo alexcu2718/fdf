@@ -1,8 +1,8 @@
 #![allow(clippy::missing_inline_in_public_items)]
 use crate::{
     SearchConfigError, config,
-    filters::{FileTypeFilter, SizeFilter, TimeFilter},
-    fs::DirEntry,
+    filters::{FileTypeFilter, OwnerFilter, SizeFilter, TimeFilter},
+    fs::RawDirEntry,
     walk::finder::Finder,
 };
 
@@ -40,9 +40,10 @@ pub struct FinderBuilder {
     pub(crate) extension_match: Option<Box<[u8]>>,
     pub(crate) max_depth: Option<NonZeroU32>,
     pub(crate) follow_symlinks: bool,
-    pub(crate) filter: Option<fn(&DirEntry) -> bool>,
+    pub(crate) filter: Option<fn(&RawDirEntry<'_>) -> bool>,
     pub(crate) size_filter: Option<SizeFilter>,
     pub(crate) time_filter: Option<TimeFilter>,
+    pub(crate) owner_filter: Option<OwnerFilter>,
     pub(crate) file_type: Option<FileTypeFilter>,
     pub(crate) collect_errors: bool,
     pub(crate) use_glob: bool,
@@ -75,6 +76,7 @@ impl FinderBuilder {
             filter: None,
             size_filter: None,
             time_filter: None,
+            owner_filter: None,
             file_type: None,
             collect_errors: false,
             use_glob: false,
@@ -167,6 +169,13 @@ impl FinderBuilder {
         self
     }
 
+    /// Sets filtering by owning user and/or group.
+    #[must_use]
+    pub const fn filter_by_owner(mut self, owner_of: Option<OwnerFilter>) -> Self {
+        self.owner_filter = owner_of;
+        self
+    }
+
     /// Sets time-based filtering criteria for file modification times.
     #[must_use]
     pub const fn filter_by_time(mut self, time_of: Option<TimeFilter>) -> Self {
@@ -185,7 +194,7 @@ impl FinderBuilder {
 
     /// Set a custom filter
     #[must_use]
-    pub const fn filter(mut self, filter: Option<fn(&DirEntry) -> bool>) -> Self {
+    pub const fn filter(mut self, filter: Option<fn(&RawDirEntry<'_>) -> bool>) -> Self {
         self.filter = filter;
         self
     }
@@ -319,6 +328,7 @@ impl FinderBuilder {
             self.size_filter,
             self.file_type,
             self.time_filter,
+            self.owner_filter,
             self.use_glob,
             self.and_patterns,
             self.respect_gitignore,
@@ -340,6 +350,7 @@ impl FinderBuilder {
             errors,
             thread_count: self.thread_count,
             custom_ignore_matchers,
+            filter: self.filter,
         })
     }
 

@@ -1,8 +1,7 @@
-use crate::fs::{DirEntryLike, RawDirEntry};
-#[allow(unused)]
+#[allow(unused)] // Some functionality only needed on systems allowing the faster cal
 use crate::{
     Unique, dirent64,
-    fs::{self, DirEntry, DirStream, FileType, OwnedDir, Result},
+    fs::{self, DirEntry, DirEntryLike, DirStream, FileType, OwnedDir, RawDirEntry, Result},
     util,
 };
 use core::{
@@ -69,15 +68,14 @@ impl Metadata<'_> {
         unsafe { assert_unchecked(buffer.len() > len) };
 
         // (this is internally a `memcpy`)
-        buffer[..len].write_copy_of_slice(path);
+        buffer[..len].write_copy_of_slice(path.as_bytes());
 
         // In-bounds always
         buffer[len].write(b'/');
-        #[expect(clippy::cast_possible_truncation, reason = "below u32")]
         Self {
             buffer,
             file_index: len + needs_slash,
-            depth: path.depth() as u32,
+            depth: path.depth(),
             // SAFETY: It is always a valid fd and this struct is ONLY EVER DROPPED when the main struct its part of is dropped.
             fd: unsafe { BorrowedFd::borrow_raw(fd.as_raw_fd()) },
         }
@@ -111,7 +109,7 @@ impl Metadata<'_> {
     already at least `path.len() + FAST_PATH`, this is allocation-free; otherwise
     it is grown via `Vec::reserve_exact` rather than `Vec::reserve`, since `storage` is typically
     an *inherited* buffer (reclaimed from a previous, unrelated directory) that may already carry
-    a sizeable capacity of its own — amortised (doubling) growth on top of that would waste
+    a sizeable capacity of its own - amortised (doubling,standard allocation pattern) growth on top of that would waste
     memory for a size we don't expect to need again, so we only grow by exactly what's required.
     */
     #[inline]
@@ -149,8 +147,7 @@ impl Metadata<'_> {
     }
 
     /**
-    Gets file metadata for the given `dirent64`, without following symbolic links.
-    following symbolic links.
+    Gets file metadata for the given `dirent64`, following symbolic links.
 
     # Errors
     Returns `DirEntryError::IOError` if the stat operation fails.
@@ -158,7 +155,7 @@ impl Metadata<'_> {
     # Examples
 
     Exercises both [`Self::get_stat`] and [`Self::get_lstat`] against a symlink, showing that
-    the former reports the link itself while the latter reports its target:
+    the former reports its target while the latter reports the link itself:
 
     ```
     use fdf::fs::{DirEntry, DirEntryLike as _, DirStream as _, FileType};
@@ -181,13 +178,13 @@ impl Metadata<'_> {
             continue;
         }
 
-        // `get_stat` does not follow symlinks, so the link itself is reported.
+        // `get_stat` follows symlinks, so the link's target is reported instead.
         let st = iter.meta.get_stat(drnt).unwrap();
-        assert!(FileType::from(&st).is_symlink());
+        assert!(FileType::from(&st).is_regular_file());
 
-        // `get_lstat` follows symlinks, so the link's target is reported instead.
+        // `get_lstat` does not follow symlinks, so the link itself is reported.
         let lst = iter.meta.get_lstat(drnt).unwrap();
-        assert!(FileType::from(&lst).is_regular_file());
+        assert!(FileType::from(&lst).is_symlink());
         checked = true;
     }
 
@@ -197,11 +194,11 @@ impl Metadata<'_> {
     */
     #[inline]
     pub fn get_stat(&self, drnt: &Unique<dirent64>) -> fs::Result<stat> {
-        stat_syscall!(fstatat, self, drnt.d_name(), AT_SYMLINK_NOFOLLOW)
+        stat_syscall!(fstatat, self, drnt.d_name(), 0)
     }
 
     /**
-    Gets file metadata for the given `dirent64`,  following symbolic links.
+    Gets file metadata for the given `dirent64`, without following symbolic links.
 
     # Errors
     Returns `DirEntryError::IOError` if the stat operation fails.
@@ -210,7 +207,7 @@ impl Metadata<'_> {
     */
     #[inline]
     pub fn get_lstat(&self, drnt: &Unique<dirent64>) -> fs::Result<stat> {
-        stat_syscall!(fstatat, self, drnt.d_name(), 0)
+        stat_syscall!(fstatat, self, drnt.d_name(), AT_SYMLINK_NOFOLLOW)
     }
 
     #[must_use]
@@ -242,42 +239,55 @@ impl Metadata<'_> {
     }
 
     #[inline]
-    #[expect(clippy::indexing_slicing, reason = "panic free")]
     /**
-    Copies a NUL-terminated directory-entry name (`d_name_cstr`, including its NUL byte) into the
+    Copies a NUL-terminated directory-entry name (including its NUL byte) into the
     buffer right after the bookmarked base path, growing the buffer first if required.
 
     Returns the resulting full path (base path + '/' + name) as a `&CStr`.
     */
     pub fn copy_dname(&mut self, drnt: &Unique<dirent64>) -> &CStr {
-        // Where the start of the file name should be in the buffer.
-        let base_len = self.file_index;
         // SAFETY: just obtained, pointer is aligned, alive etc.
-        let d_name_cstr = unsafe { drnt.d_name_cstr().to_bytes_with_nul() };
-        let name_len = d_name_cstr.len(); //technically should be a u16 but we need it for indexing :( // we need +1 bc this strlen omits null terminator
-        let required_len = base_len + name_len;
-        //SAFETY: trivial, name_len=>1 (POSIX standard) ; ALLOWS US TO ELIDE BOUNDS CHECKS
-        // rustc knows this but it's unsigned overflow conditions being annoying.
-        unsafe { assert_unchecked(required_len > base_len) };
+        let name = unsafe { drnt.d_name_cstr().to_bytes_with_nul() };
 
-        // Ensure the buffer can hold `required_len` bytes, growing it (cold path) if necessary.
-        if util::unlikely(required_len > self.buffer.len()) {
-            self.reserve_for_long_name(required_len);
+        if util::unlikely(self.file_index + name.len() > self.buffer.len()) {
+            return self.grow_and_copy_name(name);
         }
-        // SAFETY: the branch above guarantees `buffer.len() >= required_len`.
-        // (Possibly due to )
-        unsafe { assert_unchecked(required_len <= self.buffer.len()) }
-        // Get the amount of the buffer we wish to initialise, truncated to the required length.
-        let buffer = &mut self.buffer[..required_len];
 
-        // Get the portion of the buffer that goes past the last slash, up to the name+NUL
-        // and then copy name into the uninit memory.
-        buffer[base_len..].write_copy_of_slice(d_name_cstr);
-        //^this is a memcpy.
-        // SAFETY: the buffer is guaranteed null terminated(copying a null terminated string)
-        // &CStr is a &[u8]/&[i8] underneath.
+        // SAFETY: the check above guarantees the name fits.
+        unsafe { self.write_name(name) }
+    }
+
+    /// Cold path of `copy_dname`: grows the buffer, then copies.
+    #[cold]
+    #[inline(never)]
+    fn grow_and_copy_name(&mut self, name: &[u8]) -> &CStr {
+        self.reserve_for_long_name(self.file_index + name.len());
+        // SAFETY: the buffer was just grown to hold the name.
+        unsafe { self.write_name(name) }
+    }
+
+    #[inline(always)]
+    #[expect(
+        clippy::indexing_slicing,
+        clippy::inline_always,
+        reason = "panic free,perf"
+    )]
+    unsafe fn write_name(&mut self, name: &[u8]) -> &CStr {
+        let base_len = self.file_index;
+        let required_len = base_len + name.len();
+
+        // SAFETY: the caller guarantees `name` is non-empty and fits.
+        unsafe {
+            assert_unchecked(required_len > base_len);
+            assert_unchecked(required_len <= self.buffer.len());
+        };
+
+        let buffer = &mut self.buffer[..required_len];
+        buffer[base_len..].write_copy_of_slice(name);
+
+        // SAFETY: bytes up to `required_len` are the base path followed by the name.
         let bytes = unsafe { slice::from_raw_parts(buffer.as_ptr().cast(), required_len) };
-        // SAFETY: guraranteed to have no interior nulls, length is suited etc etc.
+        // SAFETY: NUL-terminated with no interior NULs.
         unsafe { CStr::from_bytes_with_nul_unchecked(bytes) }
     }
 
@@ -285,9 +295,7 @@ impl Metadata<'_> {
     Returns the directory path this iterator was created for (including its trailing `/`,
     or just `/` for the root) as a NUL-terminated `&CStr`.
 
-    Reuses the shared path buffer instead of allocating: `buffer[..file_index]` already holds
-    the base path plus its separator, written once in [`Self::finish`] and never touched again
-    by [`Self::copy_dname`], so this only needs to stamp a NUL right after it — the first byte
+    This only needs to stamp a NUL right after the first byte
     of the very scratch area the next `copy_dname` call would overwrite anyway, so nothing of
     value is lost by writing to it here. Takes `&mut self` because of that write, the same as
     `copy_dname`.
@@ -381,7 +389,7 @@ impl Metadata<'_> {
 
     Because the returned [`RawDirEntry`] borrows `self` (`iter.meta`) mutably, it must be
     consumed (e.g. inspected or promoted via [`RawDirEntry::to_owned`]) before the next call to
-    [`Self::construct_raw_direntry`]/[`Self::construct_direntry`] can run — the same borrow this
+    [`Self::construct_raw_direntry`]/[`Self::construct_direntry`] can run - the same borrow this
     pattern uses in [`DirIter::get_next_entry`]'s docs, except here each entry stays borrowed
     instead of being copied out:
 
@@ -453,7 +461,7 @@ pub type ReadDir<'dir> = DirIter<'dir, OwnedDir>;
  reduces libc overhead and is typically faster than [`ReadDir`] (`readdir`) when walking large
  directories.
 
- It also avoids implicit `stat` calls for each entry — see [`Metadata::construct_direntry`] —
+ It also avoids implicit `stat` calls for each entry - see [`Metadata::construct_direntry`] -
  and only falls back to metadata lookups via `fstatat` when the filesystem does not provide a
  usable entry type.
 */
@@ -517,19 +525,20 @@ pub type GetDents<'dir, const BUFFER_SIZE: usize = { fs::BUFFER_SIZE }> =
    [`Metadata::construct_direntry`] manually, bypassing the [`Iterator`] impl.
 */
 #[derive(Debug)]
+#[repr(C)] //ensure the array in the .fd is the last field.
 #[allow(clippy::partial_pub_fields)]
 pub struct DirIter<'dir, S: DirStream> {
-    /// The raw entry stream, closed when the iterator is dropped.
-    ///
-    /// Public so callers can invoke [`DirStream::next_pointer`] directly (disjoint from
-    /// `meta`), mirroring what [`DirIter::next`] does internally — see
-    /// [`DirIter::get_next_entry`] for a worked example.
-    pub fd: S,
     /// Bookmarked base-path state (buffer + filename index + depth+static fd), reused for every entry
     /// (only constructed once per dir).
     ///
     /// Explicitly allowed public metadata for formation of full paths, see API examples how to use.
     pub meta: Metadata<'dir>,
+    /// The raw entry stream, closed when the iterator is dropped.
+    ///
+    /// Public so callers can invoke [`DirStream::next_pointer`] directly (disjoint from
+    /// `meta`), mirroring what [`DirIter::next`] does internally - see
+    /// [`DirIter::get_next_entry`] for a worked example.
+    pub fd: S,
     // Give it a marker so it can't be publicly constructed
     _marker: PhantomData<S>,
 }
@@ -560,7 +569,7 @@ impl<S: DirStream> DirIter<'_, S> {
 
     This was mainly implemented to expose a lower-level interface so that callers can drive the
     stream themselves, e.g. with [`std::iter::from_fn`]. It is not meant to be used without an
-    explicit reason — prefer [`DirIter::next`] (via the [`Iterator`] impl) for normal traversal.
+    explicit reason - prefer [`DirIter::next`] (via the [`Iterator`] impl) for normal traversal.
 
     > **Note:** unlike [`DirIter::next`], this returns *all* directory entries, including `.`
     > and `..`. Filtering those out is left to the caller.
@@ -573,7 +582,7 @@ impl<S: DirStream> DirIter<'_, S> {
     The directory stream is always valid and open for the lifetime of `self` (the destructor
     closes it). The returned reference borrows `self` mutably, so the borrow checker enforces
     that it is consumed (e.g. copied out, or passed to [`Metadata::construct_direntry`]) before
-    the next call to [`get_next_entry`](Self::get_next_entry) can advance the stream again —
+    the next call to [`get_next_entry`](Self::get_next_entry) can advance the stream again -
     no `unsafe` is required to uphold this.
 
     # Examples
@@ -609,7 +618,7 @@ impl<S: DirStream> DirIter<'_, S> {
     reimplementation of [`DirIter::next`]: read a raw pointer via the public `fd` field (which
     implements [`DirStream`](fs::DirStream)), skip `.`/`..`, then build an owned [`DirEntry`]
     from it before advancing again. `fd` and `meta` are disjoint fields, so the borrow checker
-    lets this borrow `fd` alone, leaving `meta` free — unlike
+    lets this borrow `fd` alone, leaving `meta` free - unlike
     [`get_next_entry`](Self::get_next_entry), which takes `&mut self` and so would also lock
     `meta` for the lifetime of the returned reference:
 
@@ -732,7 +741,7 @@ impl<S: DirStream> DirIter<'_, S> {
     bookmarked base-path buffer instead of allocating a new one.
 
     `storage` is typically a buffer reclaimed from a previous, now-exhausted iterator via
-    [`Self::to_raw_storage`] — see that method's docs for a worked example. This is what backs
+    [`Self::to_raw_storage`] - see that method's docs for a worked example. This is what backs
     [`DirEntryLike::readdir_with_storage`](fs::DirEntryLike::readdir_with_storage) and
     [`DirEntryLike::getdents_with_storage`](fs::DirEntryLike::getdents_with_storage).
 

@@ -89,19 +89,7 @@ foo#  ktrace fd -H . / > /dev/null 2>&1; kdump | grep getdents | head
 #[cfg(all(target_os = "macos", not(debug_assertions)))]
 pub const BUFFER_SIZE: usize = 0x2000; //readdir calls this value for buffer size, look at syscall tracing below (8192)
 
-#[cfg(all(
-    debug_assertions,
-    any(
-        target_os = "linux",
-        target_os = "android",
-        target_os = "macos",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "solaris",
-        target_os = "illumos"
-    )
-))]
+#[cfg(all(debug_assertions, has_faster_readdir))]
 pub const BUFFER_SIZE: usize = 0x1000; // Keep stack use low during debug/test runs
 
 /*

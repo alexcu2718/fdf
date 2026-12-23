@@ -6,7 +6,6 @@ use chrono::{DateTime, Utc};
 use core::cell::Cell;
 use core::ffi::{CStr, c_char};
 use core::mem::MaybeUninit;
-use core::ops::Deref;
 use core::slice;
 use libc::{
     AT_FDCWD, AT_SYMLINK_NOFOLLOW, F_OK, R_OK, W_OK, X_OK, access, faccessat, free, fstatat, lstat,
@@ -16,6 +15,21 @@ use std::ffi::OsStr;
 use std::os::fd::{AsRawFd, BorrowedFd, OwnedFd};
 use std::os::unix::prelude::OsStrExt as _;
 use std::path::Path;
+
+#[inline]
+#[expect(
+    clippy::cast_sign_loss,
+    clippy::cast_possible_truncation,
+    reason = "needs to be in u32 for chrono"
+)]
+pub(crate) fn modified_time_from_stat(statted: &stat) -> fs::Result<DateTime<Utc>> {
+    DateTime::from_timestamp(
+        access_stat!(statted, st_mtime),
+        access_stat!(statted, st_mtimensec),
+    )
+    .ok_or(DirEntryError::TimeError)
+}
+
 pub(crate) mod sealed {
     use crate::fs::{DirEntryLike, FileType as FT};
     use compile_time_ls_colours::file_type_colour;
@@ -63,11 +77,10 @@ impl sealed::Sealed for RawDirEntry<'_> {
 
 /// Common interface shared by [`DirEntry`]/[`RawDirEntry`].
 ///
-/// Exposes the raw path bytes (via `Deref`/`AsRef`) plus metadata such as file type and depth,
+/// Exposes the raw path bytes)plus metadata such as file type and depth,
 /// so generic traversal/filtering code can operate over either representation.
 pub trait DirEntryLike:
     sealed::Sealed
-    + Deref<Target = [u8]>
     + AsRef<[u8]>
     + AsRef<Path>
     + AsRef<CStr>
@@ -88,7 +101,7 @@ pub trait DirEntryLike:
     /// Returns how many directory levels deep this entry is relative to the search root.
     /// The root's direct children are at depth `1` (implementation-dependent base case).
     /// Used to enforce `--max-depth`/`--min-depth` style traversal limits.
-    fn depth(&self) -> usize;
+    fn depth(&self) -> u32;
     /// Checks if a symlink points to a traversible directory, caching the result.
     #[inline]
     fn check_symlink_traversablility(&self) -> bool {
@@ -160,7 +173,6 @@ pub trait DirEntryLike:
     ```
     */
     #[inline]
-    #[allow(clippy::cast_possible_truncation)]
     fn to_full_path(&self) -> fs::Result<DirEntry> {
         self.get_realpath(|full_path| {
             let (file_type, ino) = if self.is_symlink() {
@@ -176,7 +188,7 @@ pub trait DirEntryLike:
                 path: full_path.into(),
                 file_type,
                 inode: ino,
-                depth: self.depth() as u32,
+                depth: self.depth(),
                 file_name_index,
                 is_cached_traversable: Cell::new(Some(file_type.is_dir())),
             })
@@ -396,7 +408,7 @@ pub trait DirEntryLike:
      Returns a [`ReadDir`] iterator over directory entries using the libc `readdir` API.
 
      This is a higher-level, more portable interface for directory iteration compared to
-     [`Self::getdents`] — suitable for most use cases where maximum performance isn't critical.
+     [`Self::getdents`] - suitable for most use cases where performance isn't critical.
 
      # Errors
      Returns `Err` if:
@@ -593,17 +605,8 @@ pub trait DirEntryLike:
      ```
     */
     #[inline]
-    #[expect(
-        clippy::cast_sign_loss,
-        clippy::cast_possible_truncation,
-        reason = "needs to be in u32 for chrono"
-    )]
     fn modified_time(&self) -> fs::Result<DateTime<Utc>> {
-        let statted = self.get_lstat()?;
-
-        let modified_nano: u32 = access_stat!(statted, st_mtimensec);
-        DateTime::from_timestamp(access_stat!(statted, st_mtime), modified_nano)
-            .ok_or(DirEntryError::TimeError)
+        modified_time_from_stat(&self.get_lstat()?)
     }
 
     /**
@@ -643,19 +646,9 @@ pub trait DirEntryLike:
     ///
     /// Returns an error if the stat call fails or the timestamp is out of range.
     #[inline]
-    #[expect(
-        clippy::cast_sign_loss,
-        clippy::cast_possible_truncation,
-        reason = "needs to be in u32 for chrono"
-    )]
     fn modified_time_at<T: AsRawFd>(&self, opt_fd: Option<&T>) -> fs::Result<DateTime<Utc>> {
         let statted = opt_fd.map_or_else(|| self.get_lstat(), |fd| self.get_lstatat(fd))?;
-
-        DateTime::from_timestamp(
-            access_stat!(statted, st_mtime),
-            access_stat!(statted, st_mtimensec),
-        )
-        .ok_or(DirEntryError::TimeError)
+        modified_time_from_stat(&statted)
     }
 
     /**
@@ -665,7 +658,7 @@ pub trait DirEntryLike:
     */
     #[inline]
     fn as_str(&self) -> core::result::Result<&str, core::str::Utf8Error> {
-        core::str::from_utf8(self)
+        core::str::from_utf8(self.as_bytes())
     }
 
     /// Returns the underlying path as a `Path`
@@ -677,14 +670,14 @@ pub trait DirEntryLike:
     /// Returns the underlying path as an `OsStr`
     #[inline]
     fn as_os_str(&self) -> &OsStr {
-        OsStr::from_bytes(self)
+        OsStr::from_bytes(self.as_bytes())
     }
 
     // Converts to a lossy string for ease of use
     #[inline]
     #[must_use]
     fn to_string_lossy(&self) -> std::borrow::Cow<'_, str> {
-        String::from_utf8_lossy(self)
+        String::from_utf8_lossy(self.as_bytes())
     }
 
     /// Cost free check for block devices
@@ -1278,11 +1271,31 @@ impl<T: DirEntryLike> From<&T> for DirEntry {
         Self {
             path: entry.as_cstr().into(),
             inode: entry.ino(),
-            #[allow(clippy::cast_possible_truncation, reason = "depth fits in u32")]
-            depth: entry.depth() as u32,
+            depth: entry.depth(),
             file_type: entry.file_type(),
             is_cached_traversable: Cell::new(entry.traversable_cache().get()),
             file_name_index: entry.file_name_index(),
         }
     }
 }
+
+impl<'drnt, T: DirEntryLike> From<&'drnt T> for RawDirEntry<'drnt> {
+    #[inline]
+    fn from(entry: &'drnt T) -> Self {
+        Self {
+            path: entry.as_cstr(),
+            inode: entry.ino(),
+            depth: entry.depth(),
+            file_type: entry.file_type(),
+            is_cached_traversable: Cell::new(entry.traversable_cache().get()),
+            file_name_index: entry.file_name_index(),
+        }
+    }
+}
+
+// impl<'drnt> From<&'drnt RawDirEntry<'_>> for &'drnt CStr {
+//     #[inline]
+//     fn from(entry: &'drnt RawDirEntry) -> Self {
+//         entry.as_cstr()
+//     }
+// }

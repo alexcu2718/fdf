@@ -144,8 +144,8 @@ impl DirEntryLike for RawDirEntry<'_> {
     }
 
     #[inline]
-    fn depth(&self) -> usize {
-        self.depth as _
+    fn depth(&self) -> u32 {
+        self.depth
     }
 
     #[inline]

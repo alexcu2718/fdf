@@ -1,12 +1,15 @@
 use clap::{ArgAction, CommandFactory as _, Parser, ValueHint, value_parser};
 use clap_complete::aot::{Shell, generate};
 use core::num::NonZeroUsize;
-use fdf::filters::{FileTypeFilterParser, SizeFilterParser, TimeFilterParser};
-use fdf::walk::Finder;
+
 use fdf::{
     SearchConfigError, TraversalError,
-    filters::{FileTypeFilter, SizeFilter, TimeFilter},
+    filters::{
+        FileTypeFilter, FileTypeFilterParser, OwnerFilter, OwnerFilterParser, SizeFilter,
+        SizeFilterParser, TimeFilter, TimeFilterParser,
+    },
     fs::DirEntryLike as _,
+    walk::Finder,
 };
 use std::env;
 use std::ffi::OsString;
@@ -55,6 +58,7 @@ struct Args {
         short = 's',
         long = "case-sensitive",
         default_value_t = true,
+        action = ArgAction::SetFalse,
         help = "Enable case-sensitive matching, defaults to false"
     )]
     case_insensitive: bool,
@@ -285,6 +289,31 @@ struct Args {
 )]
     time: Option<TimeFilter>,
 
+    /// Filter by owning user and/or group
+    ///
+    /// FORMAT:
+    ///   [user][:group]   Either side may be a name or a numeric id
+    ///   !                Prefix either side with ! to exclude instead of include
+    ///
+    /// EXAMPLES:
+    ///   --owner alice          Files owned by user alice
+    ///   --owner :staff         Files owned by group staff
+    ///   --owner alice:staff    Owned by alice AND group staff
+    ///   --owner '!root'        Files not owned by root
+    ///   --owner 1000:100       Numeric uid and gid
+    ///
+    /// Symlinks are matched on the link itself, not its target.
+    #[arg(
+    long = "owner",
+    short = 'o',
+    allow_hyphen_values = true,
+    value_name = "USER:GROUP",
+    value_parser = OwnerFilterParser,
+    help = "Filter by owning user and/or group ([user][:group], prefix with ! to exclude)",
+    verbatim_doc_comment
+)]
+    owner: Option<OwnerFilter>,
+
     #[arg(
     short = 't',
     long = "type",
@@ -358,6 +387,7 @@ fn main() -> Result<(), SearchConfigError> {
         .follow_symlinks(args.follow_symlinks)
         .filter_by_size(args.size)
         .filter_by_time(args.time)
+        .filter_by_owner(args.owner)
         .type_filter(args.type_of)
         .collect_errors(args.show_errors)
         .use_glob(args.glob)

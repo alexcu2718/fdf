@@ -6,9 +6,9 @@ mod owned_dir;
 mod rawdirentry;
 mod types;
 mod unique_dirent;
-mod unix;
+pub(crate) mod unix;
 pub use dir_entry_like::DirEntryLike;
-pub(crate) use dir_entry_like::sealed;
+pub(crate) use dir_entry_like::{modified_time_from_stat, sealed};
 pub use owned_dir::{DirStream, OwnedDir};
 pub use rawdirentry::RawDirEntry;
 #[cfg(has_faster_readdir)]

@@ -147,7 +147,7 @@ where
             let mut collected: Vec<_> = self.paths.collect();
             // TODO, this algorithm is extremely slow for large collections...
             // I need to parallelise but it's a lot of work for one function, sign.
-            collected.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
+            collected.sort_unstable_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
             Self::write_iter(
                 &mut writer,
                 collected.into_iter().take(self.limit),
@@ -266,7 +266,8 @@ where
     let start = usize::from(strip_leading_dot_slash) * 2;
     let prefix = PREFIXES[usize::from(quoted)];
     for path in iter_paths {
-        // SAFETY: same guarantee as write_nocolour — root was `./` so len >= 2.
+        // SAFETY: same guarantee as write_nocolour
+        //  root was `./` so len >= 2.
         let bytes = unsafe { path.get_unchecked(start..) };
         writer.write_all(prefix)?;
         writer.write_all(path.extension_colour())?;

@@ -17,7 +17,7 @@ use libc::openat;
 
 /// Opens a child directory by name relative to an already-open parent directory fd.
 ///
-/// Uses `openat(2)/openat_nocancel` to avoid a full path resolution — the kernel resolves the name
+/// Uses `openat(2)/openat_nocancel` to avoid a full path resolution - the kernel resolves the name
 /// relative to `parent_fd` directly.  The same flags as [`Self::open`] are used.
 #[inline]
 pub(crate) fn open_at<T: AsRawFd>(parent_fd: &T, child_name: &CStr) -> fs::Result<OwnedFd> {
@@ -26,6 +26,19 @@ pub(crate) fn open_at<T: AsRawFd>(parent_fd: &T, child_name: &CStr) -> fs::Resul
     let rawfd = parent_fd.as_raw_fd();
     // SAFETY: child_name is null-terminated; parent_fd is a valid open directory fd.
     let fd = unsafe { openat(rawfd, child_name.as_ptr(), FLAGS) };
+    if fd < 0 {
+        return Err(os_error!().into());
+    }
+    // SAFETY: checked for negative ret values
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
+}
+
+#[inline]
+pub(crate) fn open_file_at<T: AsRawFd>(parent_fd: &T, name: &CStr) -> fs::Result<OwnedFd> {
+    const FLAGS: c_int = O_CLOEXEC | O_NONBLOCK | O_RDONLY;
+
+    // SAFETY: name is null-terminated; parent_fd is a valid open directory fd.
+    let fd = unsafe { openat(parent_fd.as_raw_fd(), name.as_ptr(), FLAGS) };
     if fd < 0 {
         return Err(os_error!().into());
     }

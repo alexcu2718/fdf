@@ -8,8 +8,6 @@ cargo clippy --all -- \
   -W clippy::nursery \
   -D warnings \
   -A clippy::std_instead_of_core \
-  -A clippy::inline_modules \
-  -A clippy::inline_trait_bounds \
   -A clippy::arithmetic_side_effects \
   -A clippy::default_numeric_fallback \
   -A clippy::as_conversions \

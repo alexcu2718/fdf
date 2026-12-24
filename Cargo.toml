@@ -1,6 +1,6 @@
 [package]
 name = "fdf"
-version = "0.9.91"
+version = "0.9.6"
 rust-version = "1.95.0"
 edition = "2024"
 license = "MIT OR Apache-2.0 OR MPL-2.0"

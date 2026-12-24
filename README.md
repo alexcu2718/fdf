@@ -88,57 +88,59 @@ This runs the internal library tests, CLI tests, and benchmarks.
 
 The benchmarks are repeatable using the testing code above and cover file type filtering, extension matching, file sizes, and several other scenarios. The following results were gathered on Linux against local directories and the LLVM repository and summarised from hyperfine output.
 
-Easily repeatable examples found in ['./scripts'](./scripts) and ['./fd_benchmarks'](./fd_benchmarks)
+Easily repeatable examples found in ['./scripts'](./scripts) and ['./fd_benchmarks'](./fd_benchmarks). The tables below are generated directly from hyperfine output via [`./scripts/make_results_table.sh`](./scripts/make_results_table.sh).
 
-```bash
-## Cold cache
+### Cold cache
 
-| Test case | fdf mean (ms) | fd mean (ms) | Speedup | Improvement |
+| Test Case | fdf Mean | fd Mean | Speedup | Relative |
 | :-- | --: | --: | --: | --: |
-| `. /home/alexc -HI -d 4` | 424.7 ± 20.9 | 453.0 ± 6.5 | 1.1x | +6.7% |
-| `. /tmp/llvm-project -HI -d 2` | 2.9 ± 0.2 | 42.8 ± 1.1 | 15x | +1400% |
-| `-HI --extension c '' /home/alexc` | 7.784 ± 0.067 | 7.785 ± 0.009 | 1.0x | 0% |
-| `-HI --extension c '' /tmp/llvm-project` | 16.9 ± 0.4 | 73.9 ± 1.2 | 4.4x | +340% |
-| `. /home/alexc -HI` | 7.927 ± 0.341 | 7.795 ± 0.025 | 0.98x | −1.7% |
-| `. /tmp/llvm-project -HI` | 18.4 ± 0.5 | 76.9 ± 1.2 | 4.2x | +320% |
-| `. .. -HI` | 19.2 ± 0.4 | 79.0 ± 1.0 | 4.1x | +310% |
-| `-HI '.*[0-9].*(md\|\.c)$' /home/alexc` | 7.827 ± 0.031 | 7.868 ± 0.030 | 1.0x | +0.5% |
-| `-HI '.*[0-9].*(md\|\.c)$' /tmp/llvm-project` | 18.3 ± 0.5 | 68.5 ± 1.1 | 3.7x | +270% |
-| `-HI --size +1mb '' /home/alexc` | 9.440 ± 0.042 | 9.590 ± 0.033 | 1.0x | +1.6% |
-| `-HI --size +1mb '' /tmp/llvm-project` | 34.3 ± 1.5 | 117.0 ± 1.7 | 3.4x | +240% |
-| `-HI --size -1mb '' /home/alexc` | 9.392 ± 0.095 | 9.663 ± 0.031 | 1.0x | +2.9% |
-| `. /home/alexc -HI --type d` | 7.778 ± 0.031 | 7.884 ± 0.012 | 1.0x | +1.4% |
-| `. /tmp/llvm-project -HI --type d` | 17.0 ± 0.7 | 70.9 ± 1.2 | 4.2x | +320% |
-| `. /home/alexc -HI --type e` | 9.069 ± 0.012 | 9.372 ± 0.314 | 1.0x | +3.3% |
-| `. /tmp/llvm-project -HI --type e` | 39.0 ± 1.8 | 105.2 ± 1.6 | 2.7x | +170% |
-| `. /home/alexc -HI --type x` | 10.047 ± 1.699 | 10.344 ± 2.101 | 1.0x | +3.0% |
-| `. /tmp/llvm-project -HI --type x` | 31.0 ± 1.3 | 90.7 ± 1.1 | 2.9x | +190% |
+| `'.' '/home/alexc' -HI -d 4` | 409.5 ± 20.2 | 415.7 ± 5.2 | 1.02x | +1.5% |
+| `'.' '/tmp/llvm-project' -HI -d 2` | 3.4 ± 0.2 | 29.8 ± 2.4 | 8.76x | +769.2% (8.7x slower) |
+| `-HI --extension 'c' '' '/home/alexc'` | 7.174 ± 0.047 | 7.226 ± 0.014 | 1.01x | +0.7% |
+| `-HI --extension 'c' '' '/tmp/llvm-project'` | 19.3 ± 0.5 | 60.9 ± 0.7 | 3.16x | +215.9% (3.2x slower) |
+| `'.' '/home/alexc' -HI` | 8.012 ± 1.424 | 10.106 ± 0.768 | 1.26x | +26.1% |
+| `'.' '/tmp/llvm-project' -HI` | 21.7 ± 0.4 | 69.0 ± 0.9 | 3.18x | +217.5% (3.2x slower) |
+| `'.' '..' -HI` | 24.6 ± 0.9 | 75.6 ± 1.3 | 3.07x | +207.1% (3.1x slower) |
+| `-HI '.*[0-9].*(md\|\.c)$' '/home/alexc'` | 8.342 ± 1.910 | 9.069 ± 1.817 | 1.09x | +8.7% |
+| `-HI '.*[0-9].*(md\|\.c)$' '/tmp/llvm-project'` | 20.6 ± 0.7 | 62.5 ± 2.0 | 3.03x | +203.7% (3.0x slower) |
+| `-HI --size +1mb '' '/home/alexc'` | 11.215 ± 3.204 | 15.766 ± 0.914 | 1.41x | +40.6% (1.4x slower) |
+| `-HI --size '+1mb' '' '/tmp/llvm-project'` | 36.9 ± 1.2 | 108.3 ± 0.9 | 2.93x | +193.5% (2.9x slower) |
+| `-HI --size -1mb '' '/home/alexc'` | 16.199 ± 1.253 | 13.163 ± 7.010 | 1.23x slower | -18.7% |
+| `'.' '/home/alexc' -HI --type d` | 9.607 ± 2.039 | 7.370 ± 0.011 | 1.30x slower | -23.3% |
+| `'.' '/tmp/llvm-project' -HI --type d` | 19.0 ± 0.9 | 61.6 ± 2.8 | 3.24x | +224.8% (3.2x slower) |
+| `'.' '/home/alexc' -HI --type e` | 10.781 ± 1.914 | 10.930 ± 1.299 | 1.01x | +1.4% |
+| `'.' '/tmp/llvm-project' -HI --type e` | 41.8 ± 1.1 | 99.5 ± 1.0 | 2.38x | +137.7% (2.4x slower) |
+| `'.' '/home/alexc' -HI --type x` | 10.038 ± 1.824 | 8.713 ± 0.228 | 1.15x slower | -13.2% |
+| `'.' '/tmp/llvm-project' -HI --type x` | 33.3 ± 0.9 | 83.9 ± 0.7 | 2.52x | +151.8% (2.5x slower) |
 
-## Warm cache
+Cold cache average speedup: **2.31x**
 
-| Test case | fdf mean (ms) | fd mean (ms) | Speedup | Improvement |
+### Warm cache
+
+| Test Case | fdf Mean | fd Mean | Speedup | Relative |
 | :-- | --: | --: | --: | --: |
-| `. /home/alexc -HI -d 4` | 11.3 ± 0.4 | 22.3 ± 0.6 | 2.0x | +97% |
-| `. /tmp/llvm-project -HI -d 2` | 2.0 ± 0.3 | 4.8 ± 0.3 | 2.4x | +140% |
-| `-HI --extension c '' /home/alexc` | 164.7 ± 2.1 | 334.8 ± 1.6 | 2.0x | +100% |
-| `-HI --extension c '' /tmp/llvm-project` | 16.0 ± 0.5 | 36.3 ± 1.5 | 2.3x | +130% |
-| `. /home/alexc -HI` | 188.3 ± 1.6 | 385.9 ± 3.2 | 2.0x | +100% |
-| `. /tmp/llvm-project -HI` | 17.7 ± 0.5 | 39.5 ± 1.2 | 2.2x | +120% |
-| `. .. -HI` | 18.3 ± 0.4 | 41.1 ± 0.8 | 2.2x | +120% |
-| `-HI '.*[0-9].*(md\|\.c)$' /home/alexc` | 176.9 ± 1.5 | 320.6 ± 1.9 | 1.8x | +81% |
-| `-HI '.*[0-9].*(md\|\.c)$' /tmp/llvm-project` | 17.5 ± 0.6 | 32.2 ± 1.1 | 1.8x | +85% |
-| `-HI --size +1mb '' /home/alexc` | 364.6 ± 1.1 | 933.9 ± 5.0 | 2.6x | +160% |
-| `-HI --size +1mb '' /tmp/llvm-project` | 35.4 ± 1.6 | 81.1 ± 0.9 | 2.3x | +130% |
-| `-HI --size -1mb '' /home/alexc` | 390.5 ± 1.5 | 1088.8 ± 12.1 | 2.8x | +180% |
-| `. /home/alexc -HI --type d` | 175.9 ± 1.8 | 348.4 ± 4.6 | 2.0x | +98% |
-| `. /tmp/llvm-project -HI --type d` | 16.1 ± 0.3 | 33.8 ± 1.4 | 2.1x | +110% |
-| `. /home/alexc -HI --type e` | 467.8 ± 2.7 | 844.8 ± 3.6 | 1.8x | +81% |
-| `. /tmp/llvm-project -HI --type e` | 39.7 ± 1.5 | 68.3 ± 1.3 | 1.7x | +72% |
-| `. /home/alexc -HI --type x` | 337.0 ± 1.9 | 627.9 ± 4.9 | 1.9x | +86% |
-| `. /tmp/llvm-project -HI --type x` | 30.8 ± 1.3 | 54.9 ± 1.1 | 1.8x | +79% |
-```
+| `'.' '/home/alexc' -HI -d 4` | 8.2 ± 0.5 | 16.8 ± 1.1 | 2.05x | +104.8% (2.0x slower) |
+| `'.' '/tmp/llvm-project' -HI -d 2` | 2.0 ± 0.2 | 4.9 ± 0.3 | 2.45x | +143.0% (2.4x slower) |
+| `-HI --extension 'c' '' '/home/alexc'` | 147.7 ± 1.6 | 308.3 ± 2.6 | 2.09x | +108.8% (2.1x slower) |
+| `-HI --extension 'c' '' '/tmp/llvm-project'` | 17.7 ± 0.9 | 36.7 ± 1.1 | 2.07x | +107.0% (2.1x slower) |
+| `'.' '/home/alexc' -HI` | 177.4 ± 1.1 | 399.2 ± 8.6 | 2.25x | +125.1% (2.3x slower) |
+| `'.' '/tmp/llvm-project' -HI` | 20.0 ± 0.6 | 44.3 ± 0.8 | 2.21x | +121.6% (2.2x slower) |
+| `'.' '..' -HI` | 23.4 ± 0.6 | 51.3 ± 0.8 | 2.19x | +119.3% (2.2x slower) |
+| `-HI '.*[0-9].*(md\|\.c)$' '/home/alexc'` | 162.0 ± 0.9 | 345.9 ± 1.8 | 2.14x | +113.5% (2.1x slower) |
+| `-HI '.*[0-9].*(md\|\.c)$' '/tmp/llvm-project'` | 19.1 ± 0.6 | 37.6 ± 0.6 | 1.97x | +96.9% (2.0x slower) |
+| `-HI --size +1mb '' '/home/alexc'` | 358.3 ± 2.2 | 945.4 ± 5.3 | 2.64x | +163.8% (2.6x slower) |
+| `-HI --size '+1mb' '' '/tmp/llvm-project'` | 36.2 ± 0.9 | 83.0 ± 1.1 | 2.29x | +129.1% (2.3x slower) |
+| `-HI --size -1mb '' '/home/alexc'` | 394.4 ± 4.0 | 1097.2 ± 17.0 | 2.78x | +178.2% (2.8x slower) |
+| `'.' '/home/alexc' -HI --type d` | 165.0 ± 1.2 | 365.1 ± 8.3 | 2.21x | +121.3% (2.2x slower) |
+| `'.' '/tmp/llvm-project' -HI --type d` | 17.5 ± 0.7 | 38.8 ± 1.7 | 2.22x | +121.1% (2.2x slower) |
+| `'.' '/home/alexc' -HI --type e` | 449.8 ± 1.3 | 867.8 ± 4.1 | 1.93x | +92.9% (1.9x slower) |
+| `'.' '/tmp/llvm-project' -HI --type e` | 41.0 ± 2.2 | 73.5 ± 0.7 | 1.79x | +79.0% (1.8x slower) |
+| `'.' '/home/alexc' -HI --type x` | 326.3 ± 2.3 | 666.3 ± 2.6 | 2.04x | +104.2% (2.0x slower) |
+| `'.' '/tmp/llvm-project' -HI --type x` | 32.1 ± 1.4 | 60.5 ± 0.8 | 1.88x | +88.4% (1.9x slower) |
 
---*Average Speedup: 2.54x*--
+Warm cache average speedup: **2.18x**
+
+Overall average speedup: **2.24x**
 
 ## Distinctions from fd/find
 

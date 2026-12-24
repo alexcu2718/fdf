@@ -1,12 +1,7 @@
 #!/usr/bin/env bash
-
-# This script parses the Markdown tables produced by `hyperfine --export-markdown`.
-# The column layout of that export changed in hyperfine 2.0.0 (Command | Mean | Min | Max | Relative
-# became Command | Mean [metric] | Change | Factor), so a minimum version is required here.
 MIN_HYPERFINE_VERSION="2.0.0"
 
 version_ge() {
-    # true (0) if $1 >= $2
     [ "$1" = "$2" ] && return 0
     [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | head -n1)" = "$2" ]
 }
@@ -33,9 +28,7 @@ check_hyperfine_version
 
 cd "$(dirname "$0" )" || exit
 cd ..
-echo -e "Benchmark results for $(uname -a )\n\n"
-printf "| %-70s | %-15s | %-15s | %-9s | %-15s |\n" "Test Case" "fdf Mean" "fd Mean" "Speedup" "Relative"
-printf "| %-70s | %-15s | %-15s | %-9s | %-15s |\n" ":----------" ":--------:" ":-------:" ":-------:" ":--------:"
+printf "Benchmark results for %s\n\n" "$(uname -a)"
 
 mapfile -d '' files < <(find bench_results -type f -name '*.md' -print0 | sort -z)
 
@@ -44,11 +37,30 @@ function trim(s) {
     gsub(/^[ \t]+|[ \t]+$/, "", s)
     return s
 }
-function format_cmd(cmd) {
-
-    gsub(/^'"'"'|'"'"'$/, "", cmd)
-    gsub(/^"|"$/, "", cmd)
-    return cmd
+function add_row(group, test, fdf, fd, speedup, relative,    row, col, text, size) {
+    row = ++rows[group]
+    cells[group, row, 1] = test
+    cells[group, row, 2] = fdf
+    cells[group, row, 3] = fd
+    cells[group, row, 4] = speedup
+    cells[group, row, 5] = relative
+    for (col = 1; col <= 5; col++) {
+        text = cells[group, row, col]
+        # Count the plus-minus sign as one column even on byte-oriented awk.
+        gsub(/±/, "x", text)
+        size = length(text)
+        sizes[group, row, col] = size
+        if (size > widths[group, col]) widths[group, col] = size
+    }
+}
+function print_table(group,    row, col) {
+    for (row = 1; row <= rows[group]; row++) {
+        printf "|"
+        for (col = 1; col <= 5; col++) {
+            printf " %s%*s |", cells[group, row, col], widths[group, col] - sizes[group, row, col], ""
+        }
+        print ""
+    }
 }
 function case_label_from_filename(path,    parts, filename, label, count) {
     count = split(path, parts, "/")
@@ -65,8 +77,16 @@ function case_label_from_filename(path,    parts, filename, label, count) {
     return label
 }
 BEGIN {
+    add_row("cold-cache", "Test Case", "fdf Mean", "fd Mean", "Speedup", "Relative")
+    add_row("cold-cache", ":----------", ":--------:", ":-------:", ":-------:", ":--------:")
+    add_row("warm-cache", "Test Case", "fdf Mean", "fd Mean", "Speedup", "Relative")
+    add_row("warm-cache", ":----------", ":--------:", ":-------:", ":-------:", ":--------:")
     speedup_sum = 0
     speedup_count = 0
+    group_speedup_sum["cold-cache"] = 0
+    group_speedup_count["cold-cache"] = 0
+    group_speedup_sum["warm-cache"] = 0
+    group_speedup_count["warm-cache"] = 0
     seq = 0
 }
 
@@ -116,7 +136,6 @@ function mean_value(s,    parts) {
         key = command
         gsub(/^`fdf /, "", key)
         gsub(/`$/, "", key)
-        key = format_cmd(key)
         composite_key = case_label SUBSEP key
         fdf_mean[composite_key] = mean
         if (is_cold_cache_file) {
@@ -125,14 +144,12 @@ function mean_value(s,    parts) {
         if (!(composite_key in order)) {
             order[composite_key] = ++seq
             keys[seq] = composite_key
-            labels[composite_key] = case_label
             commands[composite_key] = key
         }
     } else if (command ~ /^`fd /) {
         key = command
         gsub(/^`fd /, "", key)
         gsub(/`$/, "", key)
-        key = format_cmd(key)
         composite_key = case_label SUBSEP key
         fd_mean[composite_key] = mean
         fd_relative[composite_key] = relative
@@ -142,7 +159,6 @@ function mean_value(s,    parts) {
         if (!(composite_key in order)) {
             order[composite_key] = ++seq
             keys[seq] = composite_key
-            labels[composite_key] = case_label
             commands[composite_key] = key
         }
     }
@@ -153,8 +169,8 @@ END {
         if ((composite_key in fdf_mean) && (composite_key in fd_mean)) {
             fdf_val = mean_value(fdf_mean[composite_key])
             fd_val = mean_value(fd_mean[composite_key])
-            is_cold_cache = (composite_key in cold_cache_key)
-            display_key = labels[composite_key] " `" commands[composite_key] "`"
+            group = (composite_key in cold_cache_key) ? "cold-cache" : "warm-cache"
+            display_key = "`" commands[composite_key] "`"
             if (fdf_val > 0) {
                 speedup_value = fd_val / fdf_val
                 if (speedup_value >= 1) {
@@ -164,15 +180,30 @@ END {
                 }
                 speedup_sum += speedup_value
                 speedup_count++
-                printf "| %-70s | %-15s | %-15s | %-9s | %-15s |\n", display_key, fdf_mean[composite_key], fd_mean[composite_key], speedup, fd_relative[composite_key]
+                group_speedup_sum[group] += speedup_value
+                group_speedup_count[group]++
             } else {
-                printf "| %-70s | %-15s | %-15s | %-9s | %-15s |\n", display_key, fdf_mean[composite_key], fd_mean[composite_key], "N/A", fd_relative[composite_key]
+                speedup = "N/A"
             }
+            add_row(group, display_key, fdf_mean[composite_key], fd_mean[composite_key], speedup, fd_relative[composite_key])
         }
     }
+
+    print "## Cold cache\n"
+    print_table("cold-cache")
+    if (group_speedup_count["cold-cache"] > 0) {
+        printf "\nCold cache average speedup: **%.2fx**\n", group_speedup_sum["cold-cache"] / group_speedup_count["cold-cache"]
+    }
+
+    print "\n## Warm cache\n"
+    print_table("warm-cache")
+    if (group_speedup_count["warm-cache"] > 0) {
+        printf "\nWarm cache average speedup: **%.2fx**\n", group_speedup_sum["warm-cache"] / group_speedup_count["warm-cache"]
+    }
+
     if (speedup_count > 0) {
         avg_speedup = sprintf("%.2fx", speedup_sum / speedup_count)
-        printf "\n**Average Speedup: %s**\n", avg_speedup
+        printf "\nOverall average speedup: **%s**\n", avg_speedup
     }
 }
 ' "${files[@]}" > results_table.md

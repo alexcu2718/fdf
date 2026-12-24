@@ -1,5 +1,5 @@
 //CURRENTLY UNSURE WHAT TO MAKE PUBLIC ETC.
-use crate::{DirEntryError, Unique, dirent64, fs, readdir64, util};
+use crate::{DirEntryError, Unique, dirent64, fs, readdir64};
 #[allow(unused)]
 use core::mem::{ManuallyDrop, MaybeUninit};
 use core::ptr::NonNull;
@@ -141,21 +141,26 @@ impl<const BUFFER_SIZE: usize> AlignedBuffer<BUFFER_SIZE> {
 /// Default `BUFFER_SIZE` is a value chosen from syscall tracing. (Represents call counts)
 #[cfg(has_faster_readdir)]
 #[derive(Debug)]
+#[repr(C)] // Enforce struct ordering because the the array must always go last
+// ordered in suitable alignment categories.
 pub struct OwnedFdDir<const BUFFER_SIZE: usize = { fs::BUFFER_SIZE }> {
-    fd: OwnedFd,
-    syscall_buffer: MaybeUninit<AlignedBuffer<BUFFER_SIZE>>,
+    #[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "dragonfly"))]
+    /// The base pointer (seek cookie) for the `getdirentries64` call
+    base_pointer: libc::off_t,
     /// Current read position within `syscall_buffer`
     offset: usize,
     /// Number of valid bytes in `syscall_buffer` from the last syscall
     remaining_bytes: usize,
-    #[cfg(any(target_os = "macos", target_os = "freebsd"))]
-    /// The base pointer (seek cookie) for the `getdirentries64` call
-    base_pointer: libc::off_t,
+    fd: OwnedFd,
     /// Set once the kernel reports no more entries
     is_end_of_stream: bool,
+    // Keep the dirent ptr close to the buffer (localityy)
     /// Backing storage for the reference returned by `next_pointer`. It seems complex but it's actually just a usize.
-    // It is really NonNull::new(&raw const self.syscall_buffer).map(|y| y.byte_add(self.offset).cast::<dirent64>())
+    // It is really NonNull::new(&raw mut self.syscall_buffer).map(|y| y.byte_add(self.offset).cast::<dirent64>())
     current: Option<Unique<dirent64>>,
+    // DO NOT CHANGE THIS ORDERING!!!!!!!!!!!!
+    // Keep this last so LLVM can elide the uninitialised buffer copy in DirIter::from_fd.
+    syscall_buffer: MaybeUninit<AlignedBuffer<BUFFER_SIZE>>,
 }
 
 #[cfg(has_faster_readdir)] // can't exist for `OwnedDir`
@@ -201,7 +206,7 @@ impl<const BUFFER_SIZE: usize> OwnedFdDir<BUFFER_SIZE> {
             remaining_bytes: 0,
             is_end_of_stream: false,
             current: None,
-            #[cfg(any(target_os = "macos", target_os = "freebsd"))]
+            #[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "dragonfly"))]
             base_pointer: 0,
         }
     }
@@ -209,8 +214,8 @@ impl<const BUFFER_SIZE: usize> OwnedFdDir<BUFFER_SIZE> {
     /**
      Refills the internal directory-entry buffer using the platform directory syscall.
 
-     On Linux-like targets this dispatches to [`getdents(64)`], while on macOS and
-     FreeBSD it calls [`getdirentries64`] and updates the internal base pointer
+     On Linux-like targets this dispatches to [`getdents(64)`], while on macOS,
+     FreeBSD and `DragonFly` BSD it calls [`getdirentries64`] and updates the internal base pointer
      required by that API.
 
      [`getdents`]: https://man7.org/linux/man-pages/man2/getdents.2.html
@@ -218,22 +223,22 @@ impl<const BUFFER_SIZE: usize> OwnedFdDir<BUFFER_SIZE> {
     */
     #[inline] //TODO MAKE PUBLIC?
     pub(crate) fn getdents(&mut self) -> isize {
-        #[cfg(not(any(target_os = "macos", target_os = "freebsd")))]
+        #[cfg(not(any(target_os = "macos", target_os = "freebsd", target_os = "dragonfly")))]
         {
             // SAFETY: passing a valid buffer of `BUFFER_SIZE` bytes to an open file descriptor
             unsafe {
-                util::getdents64(
+                fs::unix::getdents64(
                     self.as_raw_fd(),
                     (&raw mut self.syscall_buffer).cast(),
                     BUFFER_SIZE,
                 )
             }
         }
-        #[cfg(any(target_os = "macos", target_os = "freebsd"))]
+        #[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "dragonfly"))]
         {
             // SAFETY: passing a valid buffer to an open file descriptor and base pointer
             unsafe {
-                util::getdirentries64(
+                fs::unix::getdirentries64(
                     self.as_raw_fd(),
                     (&raw mut self.syscall_buffer).cast(),
                     BUFFER_SIZE,

@@ -1,7 +1,8 @@
 use crate::SearchConfigError;
-use crate::filters::{FileTypeFilter, SizeFilter, TimeFilter};
-use crate::fs::{DirEntry, FileType};
+use crate::filters::{FileTypeFilter, OwnerFilter, SizeFilter, TimeFilter};
+use crate::fs::{self, DirEntryLike, FileType, modified_time_from_stat};
 use crate::util::glob_to_regex;
+use chrono::{DateTime, Utc};
 use core::num::NonZeroU32;
 use core::ops::Deref;
 use core::time::Duration;
@@ -134,6 +135,13 @@ pub struct SearchConfig {
     pub(crate) time_filter: Option<TimeFilter>,
 
     /**
+    Filter based on the owning user and/or group
+
+    If `Some`, only entries whose owner/group satisfy the filter are included.
+    */
+    pub(crate) owner_filter: Option<OwnerFilter>,
+
+    /**
     Whether to respect `.gitignore` files during traversal.
 
     When true, entries ignored by inherited `.gitignore` rules are skipped.
@@ -166,12 +174,13 @@ impl SearchConfig {
         size_filter: Option<SizeFilter>,
         type_filter: Option<FileTypeFilter>,
         time_filter: Option<TimeFilter>,
+        owner_filter: Option<OwnerFilter>,
         use_glob: bool,
         and_patterns: Vec<String>,
         respect_gitignore: bool,
         ignore_patterns: Vec<String>,
         ignore_glob_patterns: Vec<String>,
-    ) -> core::result::Result<Self, SearchConfigError>
+    ) -> Result<Self, SearchConfigError>
     where
         ToStr: AsRef<str>,
     {
@@ -273,6 +282,7 @@ impl SearchConfig {
             size_filter,
             type_filter,
             time_filter,
+            owner_filter,
             respect_gitignore,
             ignore_match,
         })
@@ -340,12 +350,12 @@ impl SearchConfig {
     #[inline]
     #[must_use]
     #[allow(clippy::cast_sign_loss)] // Sign loss does not matter here
-    pub fn matches_size(&self, entry: &DirEntry) -> bool {
+    pub fn matches_size<T: DirEntryLike>(&self, entry: &T) -> bool {
         let Some(filter_size) = self.size_filter else {
             return true; // No filter means always match
         };
 
-        match entry.file_type {
+        match entry.file_type() {
             FileType::RegularFile => entry
                 .file_size()
                 .is_ok_and(|sz| filter_size.is_within_size(sz)),
@@ -353,7 +363,7 @@ impl SearchConfig {
             FileType::Symlink => {
                 entry.exists()
                     && entry.get_stat().is_ok_and(|statted| {
-                        FileType::from_stat(&statted) == FileType::RegularFile
+                        FileType::from_stat(&statted).is_regular_file()
                             && filter_size.is_within_size(statted.st_size as _)
                     })
             }
@@ -364,51 +374,54 @@ impl SearchConfig {
 
     #[inline]
     #[must_use]
-    #[allow(clippy::cast_sign_loss)] // Sign loss does not matter here
-    pub(crate) fn matches_size_at<T: AsRawFd>(&self, entry: &DirEntry, opt_fd: Option<&T>) -> bool {
-        let Some(filter_size) = self.size_filter else {
-            return true; // No filter means always match Option<std::os::fd::BorrowedFd>
-        };
-
-        match entry.file_type() {
-            FileType::RegularFile => opt_fd.map_or_else(
-                || {
-                    entry
-                        .file_size()
-                        .is_ok_and(|sz| filter_size.is_within_size(sz))
-                },
-                |fd| {
-                    entry
-                        .get_lstatat(fd)
-                        .is_ok_and(|statted| filter_size.is_within_size(statted.st_size as _))
-                },
-            ),
-            // Check if it exists first, then call stat..
-            FileType::Symlink => opt_fd.map_or_else(
-                || {
-                    entry.exists()
-                        && entry.get_stat().is_ok_and(|statted| {
-                            FileType::from_stat(&statted).is_regular_file()
-                                && filter_size.is_within_size(statted.st_size as _)
-                        })
-                },
-                |fd| {
-                    entry.get_statat(fd).is_ok_and(|statted| {
-                        FileType::from_stat(&statted).is_regular_file()
-                            && filter_size.is_within_size(statted.st_size as _)
-                    })
-                },
-            ),
-
-            _ => false,
+    pub(crate) fn matches_metadata_at<D: DirEntryLike, T: AsRawFd>(
+        &self,
+        entry: &D,
+        opt_fd: Option<&T>,
+    ) -> bool {
+        // closure only called it required
+        let lstat = || opt_fd.map_or_else(|| entry.get_lstat(), |fd| entry.get_lstatat(fd));
+        let check_time_or_owner = self.time_filter.is_some() || self.owner_filter.is_some();
+        if let Some(filter) = self.size_filter {
+            match entry.file_type() {
+                FileType::RegularFile => {
+                    let Ok(st) = lstat() else {
+                        return false;
+                    };
+                    return filter.is_within_size(st.st_size.cast_unsigned() as _)
+                        && (!check_time_or_owner || self.matches_time_and_owner(&st));
+                }
+                //  size follows symlinks. Time and owner describe the link itself.
+                FileType::Symlink => {
+                    let target = opt_fd.map_or_else(|| entry.get_stat(), |fd| entry.get_statat(fd));
+                    if !target.is_ok_and(|st| {
+                        FileType::from_stat(&st).is_regular_file()
+                            && filter.is_within_size(st.st_size.cast_unsigned() as _)
+                    }) {
+                        return false;
+                    }
+                }
+                _ => return false,
+            }
         }
+
+        !check_time_or_owner || lstat().is_ok_and(|st| self.matches_time_and_owner(&st))
+    }
+
+    #[inline]
+    fn matches_time_and_owner(&self, st: &libc::stat) -> bool {
+        self.time_filter
+            .is_none_or(|filter| Self::matches_mtime(filter, modified_time_from_stat(st)))
+            && self
+                .owner_filter
+                .is_none_or(|filter| filter.matches_ids(st.st_uid, st.st_gid))
     }
 
     /// Applies a type filter using `FileTypeFilter` enum
     /// Supports common file types: file, dir, symlink, device, pipe, etc
     #[inline]
     #[must_use]
-    pub fn matches_type(&self, entry: &DirEntry) -> bool {
+    pub fn matches_type<T: DirEntryLike>(&self, entry: &T) -> bool {
         let Some(type_filter) = self.type_filter else {
             return true;
         };
@@ -429,7 +442,11 @@ impl SearchConfig {
 
     #[inline]
     #[must_use]
-    pub(crate) fn matches_type_at<T: AsRawFd>(&self, entry: &DirEntry, opt_fd: Option<&T>) -> bool {
+    pub(crate) fn matches_type_at<T: AsRawFd>(
+        &self,
+        entry: &impl DirEntryLike,
+        opt_fd: Option<&T>,
+    ) -> bool {
         let Some(type_filter) = self.type_filter else {
             return true;
         };
@@ -452,46 +469,46 @@ impl SearchConfig {
     /// Returns true if the file's modification time matches the filter criteria
     #[inline]
     #[must_use]
-    pub fn matches_time(&self, entry: &DirEntry) -> bool {
+    pub fn matches_time<T: DirEntryLike>(&self, entry: &T) -> bool {
         let Some(time_filter) = self.time_filter else {
             return true; // No filter means always match
         };
 
-        // Get the modification time from the file and convert to SystemTime
-        entry
-            .modified_time()
+        Self::matches_mtime(time_filter, entry.modified_time())
+    }
+
+    #[inline]
+    #[must_use]
+    fn matches_mtime(time_filter: TimeFilter, modified: fs::Result<DateTime<Utc>>) -> bool {
+        modified
             .ok()
             .and_then(|datetime| datetime.timestamp_nanos_opt())
             .and_then(|nanos| UNIX_EPOCH.checked_add(Duration::from_nanos(nanos.cast_unsigned())))
             .is_some_and(|systime| time_filter.matches_time(systime))
     }
 
+    /// Applies the owner/group filter using a path-based `lstat` (the entry itself, not a symlink target).
     #[inline]
     #[must_use]
-    pub(crate) fn matches_time_at<T: AsRawFd>(&self, entry: &DirEntry, opt_fd: Option<&T>) -> bool {
-        let Some(time_filter) = self.time_filter else {
+    pub fn matches_owner<T: DirEntryLike>(&self, entry: &T) -> bool {
+        let Some(owner_filter) = self.owner_filter else {
             return true; // No filter means always match
         };
-
-        // Get the modification time from the file and convert to SystemTime
         entry
-            .modified_time_at(opt_fd)
-            .ok()
-            .and_then(|datetime| datetime.timestamp_nanos_opt())
-            .and_then(|nanos| UNIX_EPOCH.checked_add(Duration::from_nanos(nanos.cast_unsigned())))
-            .is_some_and(|systime| time_filter.matches_time(systime))
+            .get_lstat()
+            .is_ok_and(|st| owner_filter.matches_ids(st.st_uid, st.st_gid))
     }
 
     /// Checks if the path or file name matches the regex filter
     /// If `full_path` is false, only checks the filename
     #[inline]
     #[must_use]
-    pub fn matches_path(&self, dir: &DirEntry, full_path: bool) -> bool {
+    pub fn matches_path<T: DirEntryLike>(&self, dir: &T, full_path: bool) -> bool {
         // Use arithmetic to avoid branching costs.
         let index_amount = core::hint::select_unpredictable(full_path, 0, dir.file_name_index());
 
         // SAFETY: we are always indexing within bounds.
-        let candidate = unsafe { dir.get_unchecked(index_amount..) };
+        let candidate = unsafe { dir.as_bytes().get_unchecked(index_amount..) };
 
         self.regex_match
             .as_ref()

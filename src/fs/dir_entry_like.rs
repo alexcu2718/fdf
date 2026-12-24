@@ -980,9 +980,16 @@ pub trait DirEntryLike:
       assert!(entry.is_executable());
 
       let non_exe_path = temp_dir.join("my_file");
-      File::create(&non_exe_path).unwrap();
+      File::create(&non_exe_path).unwrap().set_permissions(fs::Permissions::from_mode(0o644)).unwrap();
       let non_exe_entry = DirEntry::new(&non_exe_path).unwrap();
-      assert!(!non_exe_entry.is_executable());
+
+      // Some BSDs (e.g. `DragonFly` BSD) grant root execute access via `access(2)`
+      // even when no execute bit is set on the file, so this only holds for non-root users.
+      // SAFETY: `geteuid` is always safe to call.
+      let running_as_root = unsafe { libc::geteuid() == 0 };
+      if !running_as_root {
+          assert!(!non_exe_entry.is_executable());
+      }
       fs::remove_file(exe_path).unwrap();
       fs::remove_file(non_exe_path).unwrap();
       ```

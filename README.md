@@ -38,6 +38,7 @@ Additional Note: If you use MacOS on native hardware and know your stuff, please
 - Linux (x86_64, s390x (Big endian), Alpine( MUSL libc))
 - macOS (Intel and Apple Silicon)
 - FreeBSD (x86_64)
+- DragonFly BSD (x86_64)
 - NetBSD (x86_64)
 - OpenBSD (x86_64)
 - Solaris/Illumos(x86_64)
@@ -52,8 +53,6 @@ Additional Note: If you use MacOS on native hardware and know your stuff, please
 ### Not Yet Supported
 
 - **Windows**: Requires significant rewrite due to architectural differences with libc. Planned once the POSIX feature set is stable.
-
-- **DragonflyBSD**: Blocked on Rust 2024 support.
 
 ### Probably Broken
 

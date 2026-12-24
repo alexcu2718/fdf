@@ -111,8 +111,8 @@ getdirentries64(0x3, 0x7FEE86013C00, 0x2000)             = 344 0
 
 */
 
-//TODO, use this info for dragonflybsd when I add support+rust 2024 is supported, it's only 2026
-//(at least it isn't as bad as C++!)
+#[cfg(all(target_os = "dragonfly", not(debug_assertions)))]
+pub const BUFFER_SIZE: usize = 0x4000;
 
 /*
 

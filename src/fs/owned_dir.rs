@@ -144,7 +144,7 @@ impl<const BUFFER_SIZE: usize> AlignedBuffer<BUFFER_SIZE> {
 #[repr(C)] // Enforce struct ordering because the the array must always go last
 // ordered in suitable alignment categories.
 pub struct OwnedFdDir<const BUFFER_SIZE: usize = { fs::BUFFER_SIZE }> {
-    #[cfg(any(target_os = "macos", target_os = "freebsd"))]
+    #[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "dragonfly"))]
     /// The base pointer (seek cookie) for the `getdirentries64` call
     base_pointer: libc::off_t,
     /// Current read position within `syscall_buffer`
@@ -206,7 +206,7 @@ impl<const BUFFER_SIZE: usize> OwnedFdDir<BUFFER_SIZE> {
             remaining_bytes: 0,
             is_end_of_stream: false,
             current: None,
-            #[cfg(any(target_os = "macos", target_os = "freebsd"))]
+            #[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "dragonfly"))]
             base_pointer: 0,
         }
     }
@@ -214,8 +214,8 @@ impl<const BUFFER_SIZE: usize> OwnedFdDir<BUFFER_SIZE> {
     /**
      Refills the internal directory-entry buffer using the platform directory syscall.
 
-     On Linux-like targets this dispatches to [`getdents(64)`], while on macOS and
-     FreeBSD it calls [`getdirentries64`] and updates the internal base pointer
+     On Linux-like targets this dispatches to [`getdents(64)`], while on macOS,
+     FreeBSD and `DragonFly` BSD it calls [`getdirentries64`] and updates the internal base pointer
      required by that API.
 
      [`getdents`]: https://man7.org/linux/man-pages/man2/getdents.2.html
@@ -223,7 +223,7 @@ impl<const BUFFER_SIZE: usize> OwnedFdDir<BUFFER_SIZE> {
     */
     #[inline] //TODO MAKE PUBLIC?
     pub(crate) fn getdents(&mut self) -> isize {
-        #[cfg(not(any(target_os = "macos", target_os = "freebsd")))]
+        #[cfg(not(any(target_os = "macos", target_os = "freebsd", target_os = "dragonfly")))]
         {
             // SAFETY: passing a valid buffer of `BUFFER_SIZE` bytes to an open file descriptor
             unsafe {
@@ -234,7 +234,7 @@ impl<const BUFFER_SIZE: usize> OwnedFdDir<BUFFER_SIZE> {
                 )
             }
         }
-        #[cfg(any(target_os = "macos", target_os = "freebsd"))]
+        #[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "dragonfly"))]
         {
             // SAFETY: passing a valid buffer to an open file descriptor and base pointer
             unsafe {

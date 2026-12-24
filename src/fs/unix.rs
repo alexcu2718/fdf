@@ -97,7 +97,6 @@ pub unsafe fn getdents64(fd: c_int, bufptr: *mut c_void, bufsize: usize) -> isiz
     {
         //Link the function, we can't use the direct syscall because BSD's dont allow it.
         unsafe extern "C" {
-            //TODO add dragonfly here(?) TODO once they support Rust 2024
             #[cfg_attr(target_os = "netbsd", link_name = "__getdents30")] //special case for NetBSD
             //#[cfg_attr(any(target_os = "linux", target_os = "android"),link_name = "getdents64")]
             // ^ how to link on Linux, not sure if this works on android though., too lazy to test.
@@ -116,7 +115,7 @@ pub unsafe fn getdents64(fd: c_int, bufptr: *mut c_void, bufsize: usize) -> isiz
     } // We can do similar linking for getdents64 but prefer not to use the indirection if can be avoided.
 }
 
-#[cfg(any(target_os = "macos", target_os = "freebsd"))]
+#[cfg(any(target_os = "macos", target_os = "freebsd", target_os = "dragonfly"))]
 #[inline]
 /**
 Wrapper for direct getdirentries(64) syscalls
@@ -140,7 +139,7 @@ Wrapper for direct getdirentries(64) syscalls
 
 # Platform support
 
-  Only available on macOS and FreeBSD.
+  Only available on macOS, FreeBSD and `DragonFly` BSD.
 
 # References
 
@@ -162,13 +161,14 @@ pub unsafe fn getdirentries64(
             link_name = "__getdirentries64"
         )] //special case for macos
         // Never seen this done, I searched all of github for similar stuff. I love dirty stuff like this.
-        fn getdirentries(fd: c_int, buf: *mut c_void, nbytes: usize, basep: *mut off_t) -> isize; //TODO check mac32 bit, probably can ignore for now.
+        fn getdirentries(fd: c_int, buf: *mut c_void, nbytes: usize, basep: *mut off_t) -> isize;
     } // as above
     // By doing this, we avoid fstatf64 calls and a thread mutex enforced by readdir (completely not needed for single thread reading)
     // IT MAKES NO SENSE to parallelise readdir, it's fundamentally a sequential operation unless you're doing some really wacky stuff.
     // https://github.com/apple-oss-distributions/Libc/blob/899a3b2d52d95d75e05fb286a5e64975ec3de757/gen/FreeBSD/opendir.c#L334
+
     // SAFETY: As specified above
-    unsafe { getdirentries(fd, bufptr, nbytes, basep) }
+    unsafe { getdirentries(fd, bufptr, nbytes, basep) as isize }
 }
 
 /*

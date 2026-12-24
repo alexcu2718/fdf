@@ -321,13 +321,12 @@ pub trait DirEntryLike:
         // TODO rewrite this eventually
     }
 
-    //TODO add dragonflybsd
     /**
     Returns a [`GetDents`](fs::GetDents) iterator: a low-level, high-throughput directory
     iterator backed by `getdents` or `getdirentries`, depending on the target platform.
 
     This method exposes the crate's high-throughput kernel-backed directory iteration path. On
-    Linux, Android, and several other Unix targets it uses `getdents`, while macOS and FreeBSD
+    Linux, Android, and several other Unix targets it uses `getdents`, while macOS, FreeBSD and `DragonFly` BSD
     use `getdirentries`.
 
     Entries are read in batches directly into an internal buffer, which reduces libc overhead

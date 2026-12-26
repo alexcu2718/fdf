@@ -215,13 +215,6 @@ impl AsRef<OsStr> for DirEntry {
     }
 }
 
-impl<'drnt> From<&'drnt DirEntry> for &'drnt CStr {
-    #[inline]
-    fn from(entry: &'drnt DirEntry) -> Self {
-        entry.as_cstr()
-    }
-}
-
 impl fmt::Display for DirEntry {
     // TODO: I might need to change this to show other metadata.
     #[allow(clippy::missing_inline_in_public_items)]

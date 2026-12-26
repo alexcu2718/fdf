@@ -190,7 +190,7 @@ pub trait DirEntryLike:
                 inode: ino,
                 depth: self.depth(),
                 file_name_index,
-                is_cached_traversable: Cell::new(Some(file_type.is_dir())),
+                is_cached_traversable: Some(file_type.is_dir()).into(),
             })
         })
     }
@@ -1274,14 +1274,7 @@ pub trait DirEntryLike:
 impl<T: DirEntryLike> From<&T> for DirEntry {
     #[inline]
     fn from(entry: &T) -> Self {
-        Self {
-            path: entry.as_cstr().into(),
-            inode: entry.ino(),
-            depth: entry.depth(),
-            file_type: entry.file_type(),
-            is_cached_traversable: Cell::new(entry.traversable_cache().get()),
-            file_name_index: entry.file_name_index(),
-        }
+        RawDirEntry::from(entry).into()
     }
 }
 
@@ -1293,15 +1286,22 @@ impl<'drnt, T: DirEntryLike> From<&'drnt T> for RawDirEntry<'drnt> {
             inode: entry.ino(),
             depth: entry.depth(),
             file_type: entry.file_type(),
-            is_cached_traversable: Cell::new(entry.traversable_cache().get()),
+            is_cached_traversable: entry.traversable_cache().clone(),
             file_name_index: entry.file_name_index(),
         }
     }
 }
 
-// impl<'drnt> From<&'drnt RawDirEntry<'_>> for &'drnt CStr {
-//     #[inline]
-//     fn from(entry: &'drnt RawDirEntry) -> Self {
-//         entry.as_cstr()
-//     }
-// }
+impl<'drnt> From<&'drnt DirEntry> for &'drnt CStr {
+    #[inline]
+    fn from(entry: &'drnt DirEntry) -> Self {
+        entry.as_cstr()
+    }
+}
+
+impl<'drnt> From<&'drnt RawDirEntry<'_>> for &'drnt CStr {
+    #[inline]
+    fn from(entry: &'drnt RawDirEntry<'_>) -> Self {
+        entry.as_cstr()
+    }
+}

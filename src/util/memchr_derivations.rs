@@ -59,8 +59,7 @@ const fn contains_zero_byte_borrow_fix(input: usize) -> Option<NonZero<usize>> {
 
     The classic HASZERO mask is perfect for a boolean “any zero byte?” check, but the *per-byte* mask
     can contain extra 0x80 bits when the subtraction `input - 0x01..` borrows across byte lanes.
-    That’s a problem here because we don’t just test “non-zero?” — we feed the mask into
-    `leading_zeros`/`trailing_zeros` to pick an actual byte index.
+
 
     Example (two adjacent bytes, lowest first):
     - `input = [0x00, 0x01]`
@@ -69,7 +68,7 @@ const fn contains_zero_byte_borrow_fix(input: usize) -> Option<NonZero<usize>> {
 
     `!input << 7` moves each byte’s low bit into that byte’s 0x80 position; bytes with LSB=1 (notably
     0x01, which is the common “borrow false-positive” case) get their candidate bit cleared.
-    Due to CSE, `!input` is reused (EG on X86_64, register RDI is reused)
+    Due to CSE, `!input` is reused (Eg: on X86_64, register RDI is reused)
     Explanation further on https://github.com/gituser12981u2/memchr_stuff/blob/main/src/memchr_new.rs
     */
     classic &= !(input << 7);

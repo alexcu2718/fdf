@@ -1,7 +1,7 @@
 use core::ffi::CStr;
 use libc::{
-    AT_SYMLINK_FOLLOW, AT_SYMLINK_NOFOLLOW, DT_BLK, DT_CHR, DT_DIR, DT_FIFO, DT_LNK, DT_REG,
-    DT_SOCK, DT_UNKNOWN, S_IFMT, fstatat, mode_t, stat,
+    AT_SYMLINK_NOFOLLOW, DT_BLK, DT_CHR, DT_DIR, DT_FIFO, DT_LNK, DT_REG, DT_SOCK, DT_UNKNOWN,
+    S_IFMT, fstatat, mode_t, stat,
 };
 use std::{
     os::{fd::AsRawFd, unix::fs::FileTypeExt as _},
@@ -125,8 +125,7 @@ impl FileType {
     /**
     Determines the file type from a file descriptor and filename, following symlinks
 
-    This method uses `fstatat` with the `AT_SYMLINK_FOLLOW` flag to get file
-    information from a file descriptor. Unlike `from_fd_no_follow`, this function
+    This method uses '[fstatat]', this function
     will follow symbolic links and return information about the target file rather
     than the link itself.
 
@@ -146,7 +145,7 @@ impl FileType {
     #[must_use]
     #[rustfmt::skip]
     pub fn from_fd_follow<T: AsRawFd>(fd: &T, filename: &CStr) -> Self {
-        stat_syscall!(fstatat, fd, filename.as_ptr(), AT_SYMLINK_FOLLOW, Self::Unknown)
+        stat_syscall!(fstatat, fd, filename.as_ptr(), 0, Self::Unknown)
     }
 
     /// Returns true if this represents a directory  (cost free check)

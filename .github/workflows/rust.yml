@@ -49,6 +49,10 @@ jobs:
             arch: x86_64
             runner: ubuntu-latest
             artifact: fdf-freebsd-x86_64
+          - os: dragonflybsd
+            arch: x86_64
+            runner: ubuntu-latest
+            artifact: fdf-dragonflybsd-x86_64
           - os: openbsd
             arch: x86_64
             runner: ubuntu-latest
@@ -97,6 +101,22 @@ jobs:
             echo '. ~/.cargo/env' >> ~/.profile
           run: |
             . ~/.cargo/env
+            cargo build --verbose
+            cargo test --verbose
+            cargo build --release --verbose
+            cargo doc --verbose
+
+      - name: Test on DragonFly BSD
+        if: matrix.os == 'dragonflybsd'
+        uses: vmactions/dragonflybsd-vm@v1
+        with:
+          usesh: true
+          mem: 4096
+          prepare: |
+            pkg install -y rust
+          run: |
+            set -e
+            rustc --version
             cargo build --verbose
             cargo test --verbose
             cargo build --release --verbose
@@ -193,6 +213,17 @@ jobs:
           path: target/release/fdf
           if-no-files-found: error
           retention-days: 7
+
+  dragonfly-msrv:
+    name: Check DragonFly BSD (Rust 1.96.0)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # DragonFly has no prebuilt rust-std component on rustup.
+      - run: rustup toolchain install 1.96.0 --profile minimal --component rust-src
+      - run: cargo +1.96.0 check --locked -Zbuild-std --target x86_64-unknown-dragonfly --tests
+        env:
+          RUSTC_BOOTSTRAP: "1"
 
   termux:
     name: Build for Termux (${{ matrix.target }})

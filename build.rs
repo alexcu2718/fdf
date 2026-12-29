@@ -11,6 +11,7 @@ fn flag_for_faster_readdir() {
         target_os = "illumos",
         target_os = "solaris",
         target_os = "freebsd",
+        target_os = "dragonfly",
         target_os = "macos"
     ))]
     println!("cargo:rustc-cfg=has_faster_readdir")

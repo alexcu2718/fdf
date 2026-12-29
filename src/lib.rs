@@ -60,14 +60,14 @@
 ```
 
 Setting custom filters example
-```no_run
+```
 
-use fdf::{walk::Finder, filters::FileTypeFilter};
+use fdf::{walk::Finder, filters::FileTypeFilter, fs::DirEntryLike as _};
 use std::error::Error;
 
 fn main() -> Result<(), Box<dyn Error>> {
     let finder = Finder::init("/var/log")
-        .pattern("*.log")
+        .pattern("log")
         .keep_hidden(false)
         .type_filter(Some(FileTypeFilter::File))
         //set the custom filter

@@ -89,19 +89,7 @@ foo#  ktrace fd -H . / > /dev/null 2>&1; kdump | grep getdents | head
 #[cfg(all(target_os = "macos", not(debug_assertions)))]
 pub const BUFFER_SIZE: usize = 0x2000; //readdir calls this value for buffer size, look at syscall tracing below (8192)
 
-#[cfg(all(
-    debug_assertions,
-    any(
-        target_os = "linux",
-        target_os = "android",
-        target_os = "macos",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "solaris",
-        target_os = "illumos"
-    )
-))]
+#[cfg(all(debug_assertions, has_faster_readdir))]
 pub const BUFFER_SIZE: usize = 0x1000; // Keep stack use low during debug/test runs
 
 /*
@@ -123,8 +111,8 @@ getdirentries64(0x3, 0x7FEE86013C00, 0x2000)             = 344 0
 
 */
 
-//TODO, use this info for dragonflybsd when I add support+rust 2024 is supported, it's only 2026
-//(at least it isn't as bad as C++!)
+#[cfg(all(target_os = "dragonfly", not(debug_assertions)))]
+pub const BUFFER_SIZE: usize = 0x4000;
 
 /*
 

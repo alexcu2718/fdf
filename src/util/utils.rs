@@ -1,150 +1,6 @@
+#![allow(clippy::integer_division, clippy::integer_division_remainder_used)]
 use crate::dirent64;
-use core::ffi::{CStr, c_char, c_int, c_void};
-
-/**
-  Wrapper for direct getdents syscalls
-
-
- # Arguments
- - `fd`: Open directory file descriptor
- - `bufptr`: Raw pointer to output buffer
- - `bufsize`: Size of output buffer in bytes
-
- # Safety
- - Requires valid open directory descriptor
- - `bufptr` must be valid for writes of `bufsize` bytes
- - `bufptr` must be aligned to 8 bytes.
- - `bufsize` must be less than `i32::MAX `
-
- # Returns
- - Positive: Number of bytes read
- - 0: End of directory
- - Negative: On failure this returns `-1` and sets the calling thread's `errno`. You can check with  [`std::io::Error::last_os_error`]
-
- # Platform support
-
-  Only available on Linux, Android, OpenBSD, NetBSD, illumos, and Solaris.
-  # References
-  * [glibc `getdents64`, source of the `bufsize` limit](https://github.com/bminor/glibc/blob/04e750e75b73957cf1c791535a3f4319534a52fc/sysdeps/unix/sysv/linux/getdents64.c#L30)
-  * [NetBSD `getdents(2)`](https://man.netbsd.org/getdents.2)
-  * [illumos/Solaris `getdents(2)`](https://docs.oracle.com/cd/E86824_01/html/E54765/getdents-2.html)
-
-*/
-#[inline]
-#[cfg(any(
-    target_os = "linux",
-    target_os = "android",
-    target_os = "openbsd",
-    target_os = "netbsd",
-    target_os = "illumos",
-    target_os = "solaris"
-))]
-pub unsafe fn getdents64(fd: c_int, bufptr: *mut c_void, bufsize: usize) -> isize {
-    debug_assert!(!bufptr.is_null(), "Buffer  is null in getdents64");
-    debug_assert!(bufptr.cast::<u64>().is_aligned(), "Buf not aligned to 8");
-    debug_assert!(bufsize < i32::MAX as _, "bufsize passed to GD64 too big");
-    #[cfg(any(
-        target_os = "openbsd",
-        target_os = "solaris",
-        target_os = "illumos",
-        target_os = "netbsd"
-    ))]
-    {
-        //Link the function, we can't use the direct syscall because BSD's dont allow it.
-        unsafe extern "C" {
-            //TODO add dragonfly here(?) TODO once they support Rust 2024
-            #[cfg_attr(target_os = "netbsd", link_name = "__getdents30")] //special case for NetBSD
-            //#[cfg_attr(any(target_os = "linux", target_os = "android"),link_name = "getdents64")]
-            // ^ how to link on Linux, not sure if this works on android though., too lazy to test.
-            fn getdents(fd: c_int, dirp: *mut c_void, count: usize) -> c_int;
-        }
-        // SAFETY: non required except buffer length must not exceed the provided size, then we get accessing out of bounds memory...
-        unsafe { getdents(fd, bufptr, bufsize) as _ } //upcast to isize to make the API easier.
-    }
-
-    //SAFETY: Syscall has no other implicit safety requirements beyond pointer validity(and precursor conditions met.)
-    #[cfg(any(target_os = "linux", target_os = "android"))]
-    #[expect(clippy::cast_possible_truncation, reason = "clong is isize on Unix")]
-    unsafe {
-        const { assert!(size_of::<libc::c_long>() == size_of::<isize>(), "trivial") }
-        libc::syscall(libc::SYS_getdents64, fd, bufptr, bufsize) as _
-    } // We can do similar linking for getdents64 but prefer not to use the indirection if can be avoided.
-}
-
-#[cfg(any(target_os = "macos", target_os = "freebsd"))]
-#[inline]
-/**
-Wrapper for direct getdirentries(64) syscalls
-
-# Arguments
- - `fd`: Open directory file descriptor
- - `bufptr`: Raw pointer to output buffer
- - `nbytes`: Size of output buffer in bytes
- - `basep`: Pointer to location where telldir position is stored
-
-# Safety
- - Requires valid open directory descriptor
- - `bufptr` must be valid for writes of `nbytes` bytes
- - `basep`` must point to valid memory for `libc::off_t` (Can be stack allocated)
- - `bufptr` must be aligned to 8 bytes.
-
-# Returns
- - Positive: Number of bytes read
- - 0: End of directory
- - Negative: On failure this returns `-1` , You can check the variant with  [`std::io::Error::last_os_error`]
-
-# Platform support
-
-  Only available on macOS and FreeBSD.
-
-# References
-
-  * [Apple Libc `opendir.c` (usage of `__getdirentries64`)](https://github.com/apple-oss-distributions/Libc/blob/899a3b2d52d95d75e05fb286a5e64975ec3de757/gen/FreeBSD/opendir.c#L334)
-  * [FreeBSD `getdirentries(2)`](https://man.freebsd.org/cgi/man.cgi?getdirentries(2))
-*/
-pub unsafe fn getdirentries64(
-    fd: c_int,
-    bufptr: *mut c_void,
-    nbytes: usize,
-    basep: *mut libc::off_t,
-) -> isize {
-    debug_assert!(!bufptr.is_null(), "Buffer  is null in GDE64");
-    debug_assert!(bufptr.cast::<u64>().is_aligned(), "Buf not aligned to 8");
-    // link to libc
-    unsafe extern "C" {
-        #[cfg_attr(
-            all(target_os = "macos", target_pointer_width = "64"),
-            link_name = "__getdirentries64"
-        )] //special case for macos
-        // Never seen this done, I searched all of github for similar stuff. I love dirty stuff like this.
-        fn getdirentries(
-            fd: c_int,
-            buf: *mut c_void,
-            nbytes: usize,
-            basep: *mut libc::off_t,
-        ) -> isize; //TODO check mac32 bit, probably can ignore for now.
-    } // as above
-    // By doing this, we avoid fstatf64 calls and a thread mutex enforced by readdir (completely not needed for single thread reading)
-    // IT MAKES NO SENSE to parallelise readdir, it's fundamentally a sequential operation unless you're doing some really wacky stuff.
-    // https://github.com/apple-oss-distributions/Libc/blob/899a3b2d52d95d75e05fb286a5e64975ec3de757/gen/FreeBSD/opendir.c#L334
-    // SAFETY: As specified above
-    unsafe { getdirentries(fd, bufptr, nbytes, basep) }
-}
-
-/*
-For macos you can also do this but linking the symbol is much better/safer
-  const SYS_GETDIRENTRIES64: libc::c_int = 344; // Reverse engineered syscall number
-    //https://phrack.org/issues/66/16
-
-    unsafe { libc::syscall(SYS_GETDIRENTRIES64, fd, buffer_ptr, nbytes, basep) }
-*/
-
-unsafe extern "C" {
-    #[cfg(all(target_os = "macos", target_pointer_width = "64"))]
-    #[link_name = "openat$NOCANCEL"]
-    /// Skip cancellation points in multhithreaded code.
-    pub(crate) unsafe fn openat_nocancel(dirfd: c_int, path: *const c_char, flags: c_int) -> c_int;
-}
+use core::ffi::{CStr, c_char};
 
 // https://users.rust-lang.org/t/compiler-hint-for-unlikely-likely-for-if-branches/62102/4
 // copied from hashbrown
@@ -314,9 +170,10 @@ pub const unsafe fn dirent_const_time_strlen(drnt: *const dirent64) -> usize {
         const {
             assert!(MIN_DIRENT_SIZE == 24, "dirent min size must be 24!");
             assert!(PADDING_SHIFT >= 40, "Should never happen");
+            assert!(PADDING_SHIFT != 64, "Should never happen");
             assert!(align_of::<dirent64>() == align_of::<u64>(), " not aligned!")
         };
-        const LO: u64 = u64::from_ne_bytes([0x01; 8]);
+        const LO: u64 = !0 / 0xFF;
         const HI: u64 = LO * 0x80;
 
         /*  SAFETY: `dirent` is valid by precondition */
@@ -361,7 +218,7 @@ pub const unsafe fn dirent_const_time_strlen(drnt: *const dirent64) -> usize {
         #[rustfmt::skip]
         debug_assert!(
             (reclen == 24
-                && mask == u64::from_ne_bytes([ 0xFF*((PADDING_SHIFT<=56) as u8),0xFF*((PADDING_SHIFT<=48) as u8),0xFF * ((PADDING_SHIFT<= 40) as u8),0,0,0,0,0])
+                && mask == u64::from_ne_bytes([ 0xFF,0xFF*((PADDING_SHIFT<=48) as u8),0xFF * ((PADDING_SHIFT<= 40) as u8),0,0,0,0,0])
                 )
                 || (mask == 0 && reclen != 24),
             "Checking condition holds"

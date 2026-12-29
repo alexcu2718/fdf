@@ -1,18 +1,11 @@
 //! `dirent64` specific accessors for [`Unique`]
 #![expect(clippy::inline_always, reason = "just a wrapper")]
-use crate::{Unique, dirent64};
+use crate::{Unique, dirent64, util};
 use core::{
     ffi::{CStr, c_char},
     slice,
 };
 
-/*
-impl From<DirEntry> for std::path::PathBuf {
-    #[inline]
-    fn from(entry: DirEntry) -> Self {
-        entry.as_os_str().into()
-    }
-} */
 impl Unique<dirent64> {
     #[inline(always)]
     #[must_use]
@@ -127,17 +120,28 @@ impl Unique<dirent64> {
 
     #[inline(always)]
     #[must_use]
-    #[cfg(has_d_reclen)] // Overly paranoid, I want to know what builds fail.
-    /// Returns the `d_reclen` member as a usize.
+    #[cfg(any(has_d_reclen, target_os = "dragonfly"))]
+    /// Returns the length of the directory record in bytes.
     ///  # Safety
     /// The pointer must be valid and not invalidated by another `readdir`/`getdents(64)` call
     pub const unsafe fn d_reclen(&self) -> usize {
-        //SAFETY: TRIVIALLY VALID BY CONSTRUCTION
+        // dly has no `d_reclen` field, so mirror libc's macro instead:
+        // #define _DIRENT_RECLEN(namelen) \
+        //     ((__offsetof(struct dirent, d_name) + (namelen) + 1 + 7) & ~7)
+        #[cfg(target_os = "dragonfly")]
+        let reclen = {
+            // SAFETY: the caller guarantees a valid directory entry.
+            let namlen = unsafe { (*self.as_ptr()).d_namlen as usize };
+            (core::mem::offset_of!(dirent64, d_name) + namlen + 1).next_multiple_of(8)
+        };
 
+        #[cfg(not(target_os = "dragonfly"))]
+        // SAFETY: the caller guarantees a valid directory entry.
         let reclen = unsafe { (*self.as_ptr()).d_reclen as usize };
-        // although most systems should have this struct member.
+
         #[cfg(any(target_os = "linux", target_os = "android"))]
         debug_assert!(reclen >= 24, "expected reclen >=24");
+
         reclen
     }
 
@@ -165,6 +169,6 @@ impl Unique<dirent64> {
     /// The pointer must be valid and not invalidated by another `readdir`/`getdents(64)` call
     pub const unsafe fn name_length(&self) -> usize {
         // SAFETY: caller must maintain the invariant
-        unsafe { crate::util::dirent_name_length(self.as_ptr()) }
+        unsafe { util::dirent_name_length(self.as_ptr()) }
     }
 }
